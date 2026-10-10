@@ -1,126 +1,194 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-A 股六「值得」指数（全收益视角）—— 可交互网页生成器
+A 股「值得」指数（全收益视角）—— 可交互网页生成器（零依赖版）
 
-功能：
-  1. 拉取 6 个指数的「全收益」日线数据（真实数据用 akshare；演示数据用模拟）
-  2. 归一化到 2010-05-31 = 1.0，绘制净值曲线对比
-  3. 叠加中证红利全收益的长期趋势拟合线（含 R²）
-  4. 输出一个自包含的交互式 HTML（Plotly），任意设备浏览器可看
+设计要点
+------------------------------------------------------------------
+1. 数据源改为「中证指数官网 csindex.com.cn」的官方全收益指数接口。
+   原因：东方财富对海外 IP 直接 403/断连（GitHub Actions 拉不到数据），
+   而中证官网在国内（腾讯云 SCF）和海外（GitHub Actions）都能直连。
+2. 全收益指数 = 含分红再投资，长期对比才公平。普通价格指数会低估收益。
+3. 零第三方依赖：只用 Python 标准库（urllib + json + math），
+   不需要 akshare / pandas / numpy / plotly，代码包只有几十 KB，
+   腾讯云 SCF 上传秒过、冷启动毫秒级。
+4. 图表用 ECharts（国内 CDN 优先，jsDelivr 兜底），手机端可缩放、点图例显隐。
 
-用法：
-  真实数据（部署到服务器/GitHub Actions 时用）：
-      python3 generate_chart.py
-  演示数据（无网络/调试时用）：
-      python3 generate_chart.py --demo
-  指定输出：
-      python3 generate_chart.py --out index.html
-
-数据说明：
-  - A 股「全收益指数」代码为 H 开头（含分红再投资），如 H00922 = 中证红利全收益
-  - 若某指数在 akshare 拉不到，会跳过并警告，不中断其他指数
-  - 数据源：akshare -> 东方财富。请在能稳定访问 A 股数据源的环境运行
+用法
+------------------------------------------------------------------
+    python3 generate_chart.py               # 真实数据，输出 index.html
+    python3 generate_chart.py --demo        # 演示数据（无网络调试用）
+    python3 generate_chart.py --out a.html  # 指定输出
 """
 
 import argparse
-import os
-import sys
-from datetime import datetime
-
-import numpy as np
-import pandas as pd
-
-try:
-    import akshare as ak
-except Exception:  # pragma: no cover
-    ak = None
-
-import plotly.graph_objects as go
+import json
+import math
+import random
+import time
+import urllib.parse
+import urllib.request
+from datetime import date, datetime, timedelta
 
 # ---------------------------------------------------------------------------
-# 配置：6 个指数。颜色尽量贴近原图风格。
-# code = akshare 全收益指数代码（H 开头）。如与实际不一致，请在此修改。
+# 配置
 # ---------------------------------------------------------------------------
+# 数据源 A：中证指数官网「指数行情」接口（无需 token，官方公开，国内外都能直连）
+CSINDEX_API = "https://www.csindex.com.cn/csindex-home/perf/index-perf"
+# 数据源 B：东方财富历史 K 线（深证系列全收益指数只有这里有，海外 IP 会被 403）
+EM_API = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+
+# 全部为「全收益」指数（含分红再投资），长期对比才公平
+#   source=csindex -> 中证官网；source=em -> 东方财富（secid 格式 市场.代码，0=深 1=沪）
 INDICES = [
-    {"name": "中证红利", "code": "H00922", "color": "#E07B39", "drift": 0.09, "vol": 0.14},
-    {"name": "全指信息", "code": "H00993", "color": "#8FC1E3", "drift": 0.12, "vol": 0.28},
-    {"name": "创业板指", "code": "H03906", "color": "#2C3E66", "drift": 0.11, "vol": 0.32},
-    {"name": "全指消费", "code": "H00990", "color": "#2E8B57", "drift": 0.14, "vol": 0.22},
-    {"name": "中证A500", "code": "H03900", "color": "#9AA0A6", "drift": 0.07, "vol": 0.18},
-    {"name": "全指医药", "code": "H00991", "color": "#E0B020", "drift": 0.10, "vol": 0.24},
+    {"name": "中证红利", "code": "H00922", "source": "csindex",
+     "color": "#E07B39", "drift": 0.09, "vol": 0.14},
+    {"name": "全指信息", "code": "H00993", "source": "csindex",
+     "color": "#5B8FF9", "drift": 0.12, "vol": 0.28},
+    {"name": "创业板指", "code": "0.399606", "source": "em",
+     "color": "#2C3E66", "drift": 0.11, "vol": 0.32},
+    {"name": "全指消费", "code": "H00990", "source": "csindex",
+     "color": "#2E8B57", "drift": 0.14, "vol": 0.22},
+    {"name": "全指医药", "code": "H00991", "source": "csindex",
+     "color": "#E0B020", "drift": 0.10, "vol": 0.24},
 ]
 
-START_DATE = "20100531"          # 起点：2010-05-31
-FIT_TARGET = "中证红利"          # 画趋势拟合线的指数
+START_DATE = "20100531"          # 起点 2010-05-31，归一化 = 1.0
+FIT_TARGET = "中证红利"          # 画长期趋势拟合线的指数
+HTTP_TIMEOUT = 30
 
 
 # ---------------------------------------------------------------------------
 # 数据获取
 # ---------------------------------------------------------------------------
-def fetch_real(idx_conf):
-    """用 akshare 拉取单个指数的全收益日线，返回归一化净值 Series。
+def fetch_csindex(code, start_date=START_DATE, end_date=None, retries=3):
+    """从中证指数官网拉取「全收益」指数收盘序列。
 
-    内置重试：GitHub Actions 的海外 runner 访问东方财富偶尔抖动，
-    重试几次能显著提升成功率。
+    返回 [(datetime.date, float), ...]（已按日期升序、剔除周末填充值）。
     """
-    if ak is None:
-        raise RuntimeError("akshare 未安装")
+    end_date = end_date or datetime.now().strftime("%Y%m%d")
+    params = urllib.parse.urlencode({
+        "indexCode": code, "startDate": start_date, "endDate": end_date,
+    })
+    url = f"{CSINDEX_API}?{params}"
     last_err = None
-    for attempt in range(3):
+    for attempt in range(retries):
         try:
-            df = ak.index_zh_a_hist(
-                symbol=idx_conf["code"],
-                period="daily",
-                start_date=START_DATE,
-                end_date=datetime.now().strftime("%Y%m%d"),
-            )
-            break
-        except Exception as e:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": UA, "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+                payload = json.loads(resp.read().decode("utf-8", "ignore"))
+            rows = payload.get("data") or []
+            if not rows:
+                raise RuntimeError("接口返回空数据（该代码可能无全收益数据）")
+            out = []
+            for row in rows:
+                close = row.get("close")
+                if close is None:
+                    continue
+                d = datetime.strptime(str(row["tradeDate"]), "%Y%m%d").date()
+                if d.weekday() >= 5:      # 官网会对周末填充上一交易日收盘，剔除
+                    continue
+                out.append((d, float(close)))
+            if not out:
+                raise RuntimeError("过滤后无有效数据")
+            out.sort(key=lambda x: x[0])
+            return out
+        except Exception as e:      # noqa: BLE001
             last_err = e
-            import time
-            time.sleep(3)
-    else:
-        raise RuntimeError(f"akshare 重试 3 次仍失败：{last_err}")
-    df = df[["日期", "收盘"]].copy()
-    df["日期"] = pd.to_datetime(df["日期"])
-    series = df.set_index("日期")["收盘"].astype(float)
-    series = series[series > 0]
-    if series.empty:
-        raise ValueError("返回数据为空")
-    nav = series / series.iloc[0]          # 归一化到起点 = 1.0
-    return nav
+            print(f"[RETRY] {code} 第 {attempt + 1} 次失败：{type(e).__name__}: {str(e)[:80]}")
+            time.sleep(2 + attempt * 2)
+    raise RuntimeError(f"{code} 重试 {retries} 次仍失败：{last_err}")
 
 
-def fetch_demo(idx_conf, seed):
-    """生成贴近真实长期特征的演示净值（几何布朗运动）。仅用于无网络调试。"""
-    rng = np.random.default_rng(seed)
-    dates = pd.bdate_range("2010-05-31", datetime.now())
-    n = len(dates)
-    drift, vol = idx_conf["drift"], idx_conf["vol"]
-    daily_ret = rng.normal(drift / 252.0, vol / np.sqrt(252.0), n)
-    # 叠加轻微长期趋势，避免纯随机看起来太飘
-    trend = np.linspace(0, drift * 0.3, n)
-    nav = np.cumprod(1.0 + daily_ret + trend / 252.0)
-    return pd.Series(nav, index=dates)
+def fetch_eastmoney(secid, retries=3):
+    """从东方财富拉历史 K 线（收盘价）。secid 形如 '0.399606'（0=深市 1=沪市）。
+
+    注意：东方财富对海外 IP 直接返回 403，此源仅在国内（腾讯云 SCF / 本地）可用。
+    """
+    params = urllib.parse.urlencode({
+        "secid": secid, "ut": "7eea3edcaed734bea9cbfc24409ed989",
+        "fields1": "f1,f2,f3,f4,f5,f6",
+        "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
+        "klt": "101", "fqt": "0", "beg": "0", "end": "20500000", "lmt": "1000000",
+    })
+    url = f"{EM_API}?{params}"
+    last_err = None
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": UA, "Referer": "https://quote.eastmoney.com/"})
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+                payload = json.loads(resp.read().decode("utf-8", "ignore"))
+            data = payload.get("data") or {}
+            klines = data.get("klines") or []
+            if not klines:
+                raise RuntimeError("接口返回空数据（该 secid 可能无效）")
+            start = datetime.strptime(START_DATE, "%Y%m%d").date()
+            out = []
+            for line in klines:
+                # 日期,开盘,收盘,最高,最低,成交量,成交额,...
+                parts = line.split(",")
+                d = datetime.strptime(parts[0], "%Y-%m-%d").date()
+                if d < start:
+                    continue
+                out.append((d, float(parts[2])))
+            if not out:
+                raise RuntimeError("过滤后无有效数据")
+            return out
+        except Exception as e:      # noqa: BLE001
+            last_err = e
+            print(f"[RETRY] {secid} 第 {attempt + 1} 次失败：{type(e).__name__}: {str(e)[:80]}")
+            time.sleep(2 + attempt * 2)
+    raise RuntimeError(f"{secid} 重试 {retries} 次仍失败：{last_err}")
 
 
-def load_all(use_demo):
+def fetch_demo(conf, seed):
+    """演示数据（几何布朗运动），仅用于无网络调试。"""
+    rng = random.Random(seed)
+    start = datetime.strptime(START_DATE, "%Y%m%d").date()
+    days = (date.today() - start).days
+    drift, vol = conf["drift"], conf["vol"]
+    out, nav, d = [], 1.0, start
+    for _ in range(days):
+        if d.weekday() < 5:
+            nav *= 1.0 + rng.gauss(drift / 252.0, vol / math.sqrt(252.0))
+            out.append((d, nav))
+        d += timedelta(days=1)
+    return out
+
+
+MISSING = []      # 本次拉取失败的指数名（供调用方判断是否要告警）
+
+
+def load_all(use_demo=False):
+    """返回 {指数名: [(date, 净值), ...]}，已归一化到起点 = 1.0。"""
+    global MISSING
+    MISSING = []
     series_map = {}
     for i, conf in enumerate(INDICES):
         try:
             if use_demo:
-                s = fetch_demo(conf, seed=42 + i)
+                raw = fetch_demo(conf, seed=42 + i)
+            elif conf.get("source") == "em":
+                raw = fetch_eastmoney(conf["code"])
             else:
-                s = fetch_real(conf)
-            series_map[conf["name"]] = s
-            print(f"[OK] {conf['name']}: {s.index[0].date()} ~ {s.index[-1].date()}, "
-                  f"总收益 {s.iloc[-1]/s.iloc[0]-1:+.1%}")
-        except Exception as e:
-            print(f"[WARN] {conf['name']} 拉取失败，已跳过：{type(e).__name__}: {str(e)[:80]}")
+                raw = fetch_csindex(conf["code"])
+            base = raw[0][1]
+            if base <= 0:
+                raise ValueError("起点收盘价异常")
+            nav = [(d, v / base) for d, v in raw]
+            series_map[conf["name"]] = nav
+            print(f"[OK] {conf['name']}({conf['code']}): {nav[0][0]} ~ {nav[-1][0]}, "
+                  f"共 {len(nav)} 个交易日, 总收益 {nav[-1][1] - 1:+.1%}")
+        except Exception as e:      # noqa: BLE001
+            MISSING.append(conf["name"])
+            print(f"[WARN] {conf['name']} 拉取失败，已跳过：{type(e).__name__}: {str(e)[:100]}")
     if not series_map:
-        # 必须抛异常而不是 sys.exit：SystemExit 继承自 BaseException，
-        # 编排脚本的 `except Exception` 抓不到，会导致失败通知被跳过（静默失败）。
+        # 必须抛异常，不能 sys.exit：SystemExit 不是 Exception 子类，
+        # 编排脚本的 except 抓不到会导致失败通知被跳过（静默失败）。
         raise RuntimeError("没有任何指数数据可用（全部指数拉取失败）")
     return series_map
 
@@ -135,157 +203,222 @@ def compute_stats(series_map):
         if name not in series_map:
             continue
         s = series_map[name]
-        first, last = s.iloc[0], s.iloc[-1]
-        total_ret = last / first - 1.0
-        days = (s.index[-1] - s.index[0]).days
-        years = max(days, 1) / 365.25
-        annual = (last / first) ** (1.0 / years) - 1.0 if years > 0 else 0
+        total = s[-1][1] / s[0][1] - 1.0
+        years = max((s[-1][0] - s[0][0]).days, 1) / 365.25
+        annual = (s[-1][1] / s[0][1]) ** (1.0 / years) - 1.0
         rows.append({
             "name": name, "color": conf["color"],
-            "start": s.index[0].date(), "end": s.index[-1].date(),
-            "total": total_ret, "annual": annual,
+            "start": str(s[0][0]), "end": str(s[-1][0]),
+            "total": total, "annual": annual,
         })
     return rows
 
 
-# ---------------------------------------------------------------------------
-# 绘图
-# ---------------------------------------------------------------------------
-def build_figure(series_map):
-    fig = go.Figure()
-
-    # 主线：归一化净值
-    for conf in INDICES:
-        name = conf["name"]
-        if name not in series_map:
-            continue
-        s = series_map[name]
-        fig.add_trace(go.Scatter(
-            x=s.index, y=s.values, mode="lines", name=name,
-            line=dict(width=2.2, color=conf["color"]),
-            hovertemplate=f"{name}<br>%{{x|%Y-%m-%d}}<br>净值 %{{y:.3f}}<extra></extra>",
-        ))
-
-    # 趋势拟合线（针对 FIT_TARGET）
-    if FIT_TARGET in series_map:
-        s = series_map[FIT_TARGET]
-        x_num = (s.index - s.index[0]).days.values.astype(float)
-        y = s.values
-        coeffs = np.polyfit(x_num, y, 1)
-        fit_y = np.polyval(coeffs, x_num)
-        ss_res = np.sum((y - fit_y) ** 2)
-        ss_tot = np.sum((y - y.mean()) ** 2)
-        r2 = 1 - ss_res / ss_tot if ss_tot > 0 else 0
-        fig.add_trace(go.Scatter(
-            x=s.index, y=fit_y, mode="lines",
-            name=f"{FIT_TARGET} 趋势拟合 (R²={r2:.3f})",
-            line=dict(width=1.6, color="#888", dash="dash"),
-            hovertemplate="趋势拟合<br>%{x|%Y-%m-%d}<br>%{y:.3f}<extra></extra>",
-        ))
-
-    fig.update_layout(
-        title=dict(
-            text="A 股六「值得」指数（全收益视角）",
-            x=0.5, font=dict(size=22, color="#222"),
-        ),
-        xaxis=dict(title="日期", showgrid=True, gridcolor="#eee",
-                   rangeselector=dict(buttons=[
-                       dict(count=1, label="1年", step="year", stepmode="backward"),
-                       dict(count=5, label="5年", step="year", stepmode="backward"),
-                       dict(count=15, label="15年", step="year", stepmode="backward"),
-                       dict(step="all", label="全部"),
-                   ]),
-                   rangeslider=dict(visible=False)),
-        yaxis=dict(title="净值（2010-05-31 = 1.0）", showgrid=True, gridcolor="#eee",
-                   type="log"),  # 对数轴更直观对比长期收益
-        hovermode="x unified",
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5),
-        plot_bgcolor="white", paper_bgcolor="white",
-        margin=dict(l=60, r=40, t=80, b=60),
-        height=640,
-        template="plotly_white",
-    )
-    return fig
+def linear_fit(series):
+    """对净值序列做最小二乘线性拟合，返回 (拟合序列, R²)。"""
+    x0 = series[0][0]
+    xs = [(d - x0).days for d, _ in series]
+    ys = [v for _, v in series]
+    n = len(xs)
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    sxx = sum((x - mx) ** 2 for x in xs)
+    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    slope = sxy / sxx if sxx else 0.0
+    inter = my - slope * mx
+    fitted = [inter + slope * x for x in xs]
+    ss_res = sum((y - f) ** 2 for y, f in zip(ys, fitted))
+    ss_tot = sum((y - my) ** 2 for y in ys)
+    r2 = 1 - ss_res / ss_tot if ss_tot > 0 else 0.0
+    return fitted, r2
 
 
 # ---------------------------------------------------------------------------
-# 输出 HTML（图 + 统计表 + 页脚）
+# 输出 HTML（ECharts）
 # ---------------------------------------------------------------------------
-def render_html(fig, stats, out_path):
-    plot_div = fig.to_html(include_plotlyjs="cdn", full_html=False,
-                           config={"displayModeBar": True, "responsive": True})
-
-    # 统计表
-    rows_html = ""
-    for r in stats:
-        rows_html += (
-            f"<tr><td><span class='dot' style='background:{r['color']}'></span>{r['name']}</td>"
-            f"<td>{r['start']} ~ {r['end']}</td>"
-            f"<td class='num'>{r['total']:+.1%}</td>"
-            f"<td class='num'>{r['annual']:+.1%}</td></tr>"
-        )
-
-    gen_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    html = f"""<!DOCTYPE html>
+HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>A 股六「值得」指数（全收益视角）</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=yes">
+<title>__TITLE__</title>
+<script src="https://cdn.staticfile.org/echarts/5.5.0/echarts.min.js"></script>
+<script>
+if (typeof echarts === 'undefined') {
+  document.write('<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"><\\/script>');
+}
+</script>
 <style>
-  body {{ font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
-         margin: 0; background: #f7f8fa; color: #222; }}
-  .wrap {{ max-width: 1100px; margin: 0 auto; padding: 24px 16px 48px; }}
-  .card {{ background: #fff; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,.06);
-          padding: 16px 20px; margin-bottom: 20px; }}
-  h2 {{ font-size: 18px; margin: 4px 0 14px; }}
-  table {{ width: 100%; border-collapse: collapse; font-size: 14px; }}
-  th, td {{ padding: 10px 8px; border-bottom: 1px solid #eee; text-align: left; }}
-  th {{ color: #888; font-weight: 500; }}
-  td.num {{ text-align: right; font-variant-numeric: tabular-nums; }}
-  .dot {{ display: inline-block; width: 10px; height: 10px; border-radius: 50%;
-         margin-right: 8px; vertical-align: middle; }}
-  .foot {{ color: #999; font-size: 12px; text-align: center; margin-top: 8px; }}
-  .tip {{ color: #666; font-size: 13px; line-height: 1.6; }}
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+         margin: 0; background: #f5f6f8; color: #222; -webkit-text-size-adjust: 100%; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 20px 12px 40px; }
+  .card { background: #fff; border-radius: 14px; box-shadow: 0 2px 14px rgba(0,0,0,.06);
+          padding: 16px 14px; margin-bottom: 18px; }
+  h1 { font-size: 20px; margin: 6px 0 2px; text-align: center; }
+  h2 { font-size: 16px; margin: 2px 0 12px; }
+  .sub { text-align: center; color: #888; font-size: 12px; margin-bottom: 10px; }
+  #chart { width: 100%; height: 560px; }
+  @media (max-width: 640px) { #chart { height: 420px; } }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { padding: 10px 6px; border-bottom: 1px solid #f0f0f0; text-align: left; }
+  th { color: #999; font-weight: 500; font-size: 13px; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+         margin-right: 8px; vertical-align: middle; }
+  .up { color: #d24b4b; } .down { color: #2e8b57; }
+  .tip { color: #777; font-size: 12px; line-height: 1.7; margin: 10px 2px 0; }
+  .foot { color: #aaa; font-size: 12px; text-align: center; margin-top: 6px; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="card">
-    {plot_div}
-    <p class="tip">提示：点击图例可显隐曲线；工具栏可缩放、框选、下载 PNG；横轴可拖动时间窗。</p>
+    <h1>__TITLE__</h1>
+    <div class="sub">起点 __START_LABEL__ = 1.0 · 数据截至 __END_LABEL__ · 全收益指数（含分红再投资）</div>
+    <div id="chart"></div>
+    <p class="tip">点击图例可显隐曲线；手势/滚轮缩放，下方滑块可拖动时间窗；右上角可下载 PNG。</p>
   </div>
   <div class="card">
-    <h2>收益统计（全收益视角，起点 2010-05-31 = 1.0）</h2>
+    <h2>收益统计</h2>
     <table>
       <thead><tr><th>指数</th><th>区间</th><th>总收益率</th><th>年化收益率</th></tr></thead>
-      <tbody>{rows_html}</tbody>
+      <tbody>__ROWS__</tbody>
     </table>
   </div>
-  <p class="foot">数据来源：akshare（全收益指数） · 生成时间：{gen_time} · 仅供参考，非投资建议</p>
+  <p class="foot">数据来源：中证指数官网（csindex.com.cn）· 生成时间：__GEN_TIME__ · 仅供参考，非投资建议</p>
 </div>
+<script>
+var series = __SERIES_JSON__;
+var chart = echarts.init(document.getElementById('chart'));
+var option = {
+  animation: false,
+  color: __COLORS__,
+  tooltip: {
+    trigger: 'axis',
+    axisPointer: { type: 'cross', label: { backgroundColor: '#6a7985' } },
+    backgroundColor: 'rgba(255,255,255,.95)',
+    borderColor: '#ddd', borderWidth: 1, textStyle: { color: '#222', fontSize: 12 },
+    formatter: function (ps) {
+      if (!ps || !ps.length) return '';
+      var html = '<b>' + ps[0].axisValue + '</b>';
+      for (var i = 0; i < ps.length; i++) {
+        var p = ps[i];
+        if (p.value === null || p.value === undefined) continue;
+        var v = (typeof p.value === 'object') ? p.value[1] : p.value;
+        var pct = (v - 1) * 100;
+        var cls = pct >= 0 ? 'up' : 'down';
+        html += '<br/>' + p.marker + p.seriesName + '：净值 ' +
+                Number(v).toFixed(3) + '（<span class="' + cls + '">' +
+                (pct >= 0 ? '+' : '') + pct.toFixed(1) + '%</span>）';
+      }
+      return html;
+    }
+  },
+  legend: { top: 0, itemGap: 14, textStyle: { fontSize: 12 } },
+  grid: { left: 56, right: 24, top: 48, bottom: 78 },
+  xAxis: {
+    type: 'category', data: __DATES__, boundaryGap: false,
+    axisLine: { lineStyle: { color: '#ccc' } },
+    axisLabel: { color: '#888', fontSize: 11 }
+  },
+  yAxis: {
+    type: 'log', min: 0.8, name: '净值（对数）', nameTextStyle: { color: '#888', fontSize: 11 },
+    splitLine: { lineStyle: { color: '#f0f0f0' } },
+    axisLabel: { color: '#888', fontSize: 11 }
+  },
+  dataZoom: [
+    { type: 'inside', start: 0, end: 100 },
+    { type: 'slider', height: 26, bottom: 16, borderColor: '#eee',
+      fillerColor: 'rgba(91,143,249,.12)', handleStyle: { color: '#5B8FF9' },
+      textStyle: { color: '#888', fontSize: 10 } }
+  ],
+  toolbox: { right: 12, top: 0, feature: { saveAsImage: { title: '保存图片' }, restore: { title: '重置' } } },
+  series: series
+};
+chart.setOption(option);
+window.addEventListener('resize', function () { chart.resize(); });
+</script>
 </body>
 </html>
 """
+
+
+def render_html(series_map, stats, out_path):
+    # 统一时间轴：取所有序列日期的并集（对齐用），ECharts 用 category + null 对齐
+    all_dates = sorted({d for s in series_map.values() for d, _ in s})
+    index_of = {d: i for i, d in enumerate(all_dates)}
+    date_strings = [d.isoformat() for d in all_dates]
+
+    echarts_series = []
+    for conf in INDICES:
+        name = conf["name"]
+        if name not in series_map:
+            continue
+        aligned = [None] * len(all_dates)
+        for d, v in series_map[name]:
+            aligned[index_of[d]] = round(v, 4)
+        echarts_series.append({
+            "name": name, "type": "line", "showSymbol": False,
+            "sampling": "lttb", "smooth": False,
+            "lineStyle": {"width": 2.2}, "itemStyle": {"color": conf["color"]},
+            "data": aligned,
+        })
+
+    # 趋势拟合线
+    if FIT_TARGET in series_map:
+        fitted, r2 = linear_fit(series_map[FIT_TARGET])
+        aligned = [None] * len(all_dates)
+        s = series_map[FIT_TARGET]
+        for (d, _), f in zip(s, fitted):
+            aligned[index_of[d]] = round(f, 4)
+        echarts_series.append({
+            "name": f"{FIT_TARGET} 趋势拟合 (R²={r2:.3f})", "type": "line",
+            "showSymbol": False, "data": aligned,
+            "lineStyle": {"width": 1.6, "type": "dashed", "color": "#999"},
+            "itemStyle": {"color": "#999"},
+        })
+
+    rows_html = ""
+    for r in stats:
+        cls = "up" if r["total"] >= 0 else "down"     # 中国习惯：涨红跌绿
+        rows_html += (
+            f"<tr><td><span class='dot' style='background:{r['color']}'></span>{r['name']}</td>"
+            f"<td>{r['start']} ~ {r['end']}</td>"
+            f"<td class='num {cls}'>{r['total']:+.1%}</td>"
+            f"<td class='num {cls}'>{r['annual']:+.1%}</td></tr>"
+        )
+
+    title = f"A 股 {len(stats)} 个「值得」指数（全收益视角）"
+    html = (HTML_TEMPLATE
+            .replace("__TITLE__", title)
+            .replace("__SERIES_JSON__", json.dumps(echarts_series, ensure_ascii=False))
+            .replace("__COLORS__", json.dumps([c["color"] for c in INDICES], ensure_ascii=False))
+            .replace("__DATES__", json.dumps(date_strings))
+            .replace("__ROWS__", rows_html)
+            .replace("__GEN_TIME__", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            .replace("__START_LABEL__", stats[0]["start"] if stats else START_DATE)
+            .replace("__END_LABEL__", stats[0]["end"] if stats else ""))
+
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(html)
-    print(f"[OK] 已生成 {out_path}")
+    size_kb = len(html.encode("utf-8")) / 1024
+    print(f"[OK] 已生成 {out_path}（{size_kb:.0f} KB，{len(all_dates)} 个交易日）")
 
 
 # ---------------------------------------------------------------------------
 def run(use_demo=False, out_path="index.html"):
-    """生成图表并返回收益统计（供编排脚本调用）。"""
-    print(f"== 模式：{'演示' if use_demo else '真实(akshare)'} ==")
+    """生成图表并返回收益统计（供 run_daily.py / SCF 入口调用）。"""
+    print(f"== 模式：{'演示' if use_demo else '真实(中证官网全收益)'} ==")
     series_map = load_all(use_demo=use_demo)
-    fig = build_figure(series_map)
     stats = compute_stats(series_map)
-    render_html(fig, stats, out_path)
+    render_html(series_map, stats, out_path)
     return stats
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--demo", action="store_true", help="使用演示数据（无网络时）")
+    ap.add_argument("--demo", action="store_true", help="使用演示数据（无网络调试用）")
     ap.add_argument("--out", default="index.html", help="输出 HTML 路径")
     args = ap.parse_args()
     run(use_demo=args.demo, out_path=args.out)
