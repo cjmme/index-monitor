@@ -1,4 +1,1 @@
-akshare>=1.18
-plotly>=5.0
-pandas>=2.0
-numpy>=1.24
+# 零依赖：仅使用 Python 标准库，无需安装任何第三方包
