@@ -35,7 +35,11 @@ from datetime import date, datetime, timedelta
 # ---------------------------------------------------------------------------
 # 数据源 A：中证指数官网「指数行情」接口（无需 token，官方公开，国内外都能直连）
 CSINDEX_API = "https://www.csindex.com.cn/csindex-home/perf/index-perf"
-# 数据源 B：东方财富历史 K 线（深证系列全收益指数只有这里有，海外 IP 会被 403）
+# 数据源 B：国证指数网（深证信息，官方）行情接口
+#   深证系列全收益指数（如 399606 创业板R、399002 深成指R）由这里发布，
+#   海外 IP 也能直连，比东方财富稳
+CNI_API = "http://hq.cnindex.com.cn/market/market/getIndexDailyDataWithDataFormat"
+# 数据源 C：东方财富历史 K 线（备用；对海外 IP 会返回 403，仅国内可用）
 EM_API = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
@@ -47,7 +51,7 @@ INDICES = [
      "color": "#E07B39", "drift": 0.09, "vol": 0.14},
     {"name": "全指信息", "code": "H00993", "source": "csindex",
      "color": "#5B8FF9", "drift": 0.12, "vol": 0.28},
-    {"name": "创业板指", "code": "0.399606", "source": "em",
+    {"name": "创业板指", "code": "399606", "sources": ["cni", "em"], "em_code": "0.399606",
      "color": "#2C3E66", "drift": 0.11, "vol": 0.32},
     {"name": "全指消费", "code": "H00990", "source": "csindex",
      "color": "#2E8B57", "drift": 0.14, "vol": 0.22},
@@ -95,6 +99,46 @@ def fetch_csindex(code, start_date=START_DATE, end_date=None, retries=3):
             if not out:
                 raise RuntimeError("过滤后无有效数据")
             out.sort(key=lambda x: x[0])
+            return out
+        except Exception as e:      # noqa: BLE001
+            last_err = e
+            print(f"[RETRY] {code} 第 {attempt + 1} 次失败：{type(e).__name__}: {str(e)[:80]}")
+            time.sleep(2 + attempt * 2)
+    raise RuntimeError(f"{code} 重试 {retries} 次仍失败：{last_err}")
+
+
+def fetch_cnindex(code, retries=3):
+    """从国证指数网（深证信息）拉指数收盘序列，支持全收益指数（如 399606 创业板R）。"""
+    start = datetime.strptime(START_DATE, "%Y%m%d").date()
+    params = urllib.parse.urlencode({
+        "indexCode": code,
+        "startDate": f"{START_DATE[:4]}-{START_DATE[4:6]}-{START_DATE[6:]}",
+        "endDate": datetime.now().strftime("%Y-%m-%d"),
+        "frequency": "day",
+    })
+    url = f"{CNI_API}?{params}"
+    last_err = None
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": UA, "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+                payload = json.loads(resp.read().decode("utf-8", "ignore"))
+            data = (payload.get("data") or {})
+            if not data.get("data"):
+                raise RuntimeError("接口返回空数据（该代码可能无数据）")
+            items = data.get("item") or []
+            i_date = items.index("timestamp")
+            i_close = items.index("close")
+            out = []
+            for row in data["data"]:
+                d = datetime.strptime(str(row[i_date]), "%Y-%m-%d").date()
+                if d < start or row[i_close] is None:
+                    continue
+                out.append((d, float(row[i_close])))
+            if not out:
+                raise RuntimeError("过滤后无有效数据")
+            out.sort(key=lambda x: x[0])     # 接口是倒序返回的
             return out
         except Exception as e:      # noqa: BLE001
             last_err = e
@@ -160,6 +204,25 @@ def fetch_demo(conf, seed):
     return out
 
 
+def fetch_with_fallback(conf):
+    """按 conf['sources'] 顺序依次尝试各数据源，第一个成功的即用。"""
+    sources = conf.get("sources") or [conf.get("source", "csindex")]
+    last_err = None
+    for src in sources:
+        try:
+            if src == "csindex":
+                return fetch_csindex(conf["code"])
+            if src == "cni":
+                return fetch_cnindex(conf["code"])
+            if src == "em":
+                return fetch_eastmoney(conf.get("em_code") or conf["code"])
+            raise RuntimeError(f"未知数据源 {src}")
+        except Exception as e:      # noqa: BLE001
+            last_err = e
+            print(f"[FAIL] {conf['name']} 数据源 {src} 失败：{type(e).__name__}: {str(e)[:80]}")
+    raise RuntimeError(f"{conf['name']} 所有数据源均失败：{last_err}")
+
+
 MISSING = []      # 本次拉取失败的指数名（供调用方判断是否要告警）
 
 
@@ -172,10 +235,8 @@ def load_all(use_demo=False):
         try:
             if use_demo:
                 raw = fetch_demo(conf, seed=42 + i)
-            elif conf.get("source") == "em":
-                raw = fetch_eastmoney(conf["code"])
             else:
-                raw = fetch_csindex(conf["code"])
+                raw = fetch_with_fallback(conf)
             base = raw[0][1]
             if base <= 0:
                 raise ValueError("起点收盘价异常")
