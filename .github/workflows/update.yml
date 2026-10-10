@@ -1,4 +1,4 @@
-name: 每日盘后更新 A股六值得指数
+name: 每日盘后更新 A股值得指数
 
 # 触发：北京时间 16:10（UTC 08:10），周一至周五；也可手动触发。
 # 注：GitHub Actions runner 在海外，拉 A 股全收益数据可能偶发抖动，
@@ -40,12 +40,9 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: 安装依赖
-        run: pip install -r requirements.txt
-
       - name: 拉取数据 / 生成图表 / 推送微信
         id: run
-        run: python3 run_daily.py
+        run: python3 run_daily.py   # 零依赖（纯标准库），无需 pip install
 
       - name: 发布图表到公开 Pages 仓库（仅交易日）
         if: steps.run.outputs.generated == 'true'
