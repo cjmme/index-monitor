@@ -1,0 +1,56 @@
+name: 每日盘后更新 A股六值得指数
+
+# 触发：北京时间 16:10（UTC 08:10），周一至周五；也可手动触发。
+# 注：GitHub Actions runner 在海外，拉 A 股全收益数据可能偶发抖动，
+#     脚本已内置重试；若长期失败，请考虑境内环境（见 README）。
+on:
+  schedule:
+    - cron: '10 8 * * 1-5'        # UTC 08:10 = 北京 16:10，周一~周五
+  workflow_dispatch:              # 允许手动触发（Actions 页 -> Run workflow）
+
+concurrency:
+  group: a-share-daily
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    # 仅交易日才部署 Pages（节假日由 run_daily.py 内部判断并跳过）
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}   # 微信推送 Key（必填）
+      # SITE_URL: ${{ secrets.SITE_URL }}             # 可选：自定义网页地址
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 安装依赖
+        run: pip install -r requirements.txt
+
+      - name: 拉取数据 / 生成图表 / 推送微信
+        id: run
+        run: python3 run_daily.py
+
+      - name: 部署到 GitHub Pages（仅交易日）
+        if: steps.run.outputs.generated == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: index.html          # 只发布生成的网页，不暴露源码
+
+      - name: 发布 Pages
+        id: deploy
+        if: steps.run.outputs.generated == 'true'
+        uses: actions/deploy-pages@v4

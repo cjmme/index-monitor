@@ -1,0 +1,6 @@
+{
+  "channel": "serverchan",
+  "serverchan_key": "替换为你的SendKey",
+  "pushplus_token": "替换为你的Token",
+  "wecom_webhook": "替换为你的企业微信机器人Webhook"
+}
