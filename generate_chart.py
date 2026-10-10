@@ -24,6 +24,7 @@ A 股「值得」指数（全收益视角）—— 可交互网页生成器（�
 import argparse
 import json
 import math
+import os
 import random
 import time
 import urllib.parse
@@ -307,12 +308,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=yes">
 <title>__TITLE__</title>
-<script src="https://cdn.staticfile.org/echarts/5.5.0/echarts.min.js"></script>
-<script>
-if (typeof echarts === 'undefined') {
-  document.write('<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"><\\/script>');
-}
-</script>
+__ECHARTS_JS__
 <style>
   * { box-sizing: border-box; }
   body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -410,7 +406,26 @@ window.addEventListener('resize', function () { chart.resize(); });
 """
 
 
-def render_html(series_map, stats, out_path):
+VENDOR_JS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "vendor", "echarts.min.js")
+CDN_FALLBACK = (
+    '<script src="https://cdn.staticfile.org/echarts/5.5.0/echarts.min.js"></script>'
+    '<script>if (typeof echarts === "undefined") {'
+    'document.write(\'<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/'
+    'dist/echarts.min.js"><\\/script>\');}</script>'
+)
+
+
+def echarts_js(inline=True):
+    """返回 ECharts 引入代码。默认内联（页面零外链，杜绝 CDN 被劫持/插广告）。"""
+    if inline and os.path.exists(VENDOR_JS):
+        with open(VENDOR_JS, encoding="utf-8") as f:
+            js = f.read()
+        return "<script>" + js.replace("</script", "<\\/script") + "</script>"
+    return CDN_FALLBACK
+
+
+def render_html(series_map, stats, out_path, inline=True):
     # 统一时间轴：取所有序列日期的并集（对齐用），ECharts 用 category + null 对齐
     all_dates = sorted({d for s in series_map.values() for d, _ in s})
     index_of = {d: i for i, d in enumerate(all_dates)}
@@ -457,6 +472,7 @@ def render_html(series_map, stats, out_path):
 
     title = f"A 股 {len(stats)} 个「值得」指数（全收益视角）"
     html = (HTML_TEMPLATE
+            .replace("__ECHARTS_JS__", echarts_js(inline=inline))
             .replace("__TITLE__", title)
             .replace("__SERIES_JSON__", json.dumps(echarts_series, ensure_ascii=False))
             .replace("__COLORS__", json.dumps([c["color"] for c in INDICES], ensure_ascii=False))
@@ -473,12 +489,16 @@ def render_html(series_map, stats, out_path):
 
 
 # ---------------------------------------------------------------------------
-def run(use_demo=False, out_path="index.html"):
-    """生成图表并返回收益统计（供 run_daily.py / SCF 入口调用）。"""
+def run(use_demo=False, out_path="index.html", inline=True):
+    """生成图表并返回收益统计（供 run_daily.py / SCF 入口调用）。
+
+    inline=True（默认）把 ECharts 内联进 HTML，页面零外部依赖；
+    inline=False 则用 CDN，文件更小但需要联网加载。
+    """
     print(f"== 模式：{'演示' if use_demo else '真实(中证官网全收益)'} ==")
     series_map = load_all(use_demo=use_demo)
     stats = compute_stats(series_map)
-    render_html(series_map, stats, out_path)
+    render_html(series_map, stats, out_path, inline=inline)
     return stats
 
 
@@ -486,8 +506,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--demo", action="store_true", help="使用演示数据（无网络调试用）")
     ap.add_argument("--out", default="index.html", help="输出 HTML 路径")
+    ap.add_argument("--cdn", action="store_true", help="用 CDN 加载 ECharts（默认内联，零外链）")
     args = ap.parse_args()
-    run(use_demo=args.demo, out_path=args.out)
+    run(use_demo=args.demo, out_path=args.out, inline=not args.cdn)
 
 
 if __name__ == "__main__":
