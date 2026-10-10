@@ -119,8 +119,9 @@ def load_all(use_demo):
         except Exception as e:
             print(f"[WARN] {conf['name']} 拉取失败，已跳过：{type(e).__name__}: {str(e)[:80]}")
     if not series_map:
-        print("[ERR] 没有任何指数数据，退出")
-        sys.exit(1)
+        # 必须抛异常而不是 sys.exit：SystemExit 继承自 BaseException，
+        # 编排脚本的 `except Exception` 抓不到，会导致失败通知被跳过（静默失败）。
+        raise RuntimeError("没有任何指数数据可用（全部指数拉取失败）")
     return series_map
 
 
