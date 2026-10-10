@@ -63,8 +63,12 @@ def push_safe(title, content, msg_type="markdown"):
 
 def main():
     today = datetime.date.today()
+    # FORCE_RUN=1/true 时忽略交易日判断，便于手动重跑或补跑
+    force = os.environ.get("FORCE_RUN", "").strip().lower() in ("1", "true", "yes")
 
-    if not tradingday.is_trading_day(today):
+    if force:
+        print(f"[FORCE] 检测到 FORCE_RUN，忽略交易日判断（今日 {today}）")
+    elif not tradingday.is_trading_day(today):
         print(f"[SKIP] 今日 {today} 非交易日，跳过生成与推送")
         set_output("generated", "false")
         return 0
