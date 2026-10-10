@@ -55,6 +55,10 @@ INDICES = [
      "color": "#2C3E66", "drift": 0.11, "vol": 0.32},
     {"name": "全指消费", "code": "H00990", "source": "csindex",
      "color": "#2E8B57", "drift": 0.14, "vol": 0.22},
+    # 中证A500 全收益：中证官网的「衍生指数」编码 = 主代码 + 币种 + 类型码
+    # （000510CNY010 = 全收益，000510CNY020 = 净收益）
+    {"name": "中证A500", "code": "000510CNY010", "source": "csindex",
+     "color": "#6B7280", "drift": 0.08, "vol": 0.19},
     {"name": "全指医药", "code": "H00991", "source": "csindex",
      "color": "#E0B020", "drift": 0.10, "vol": 0.24},
 ]
@@ -346,6 +350,7 @@ if (typeof echarts === 'undefined') {
       <thead><tr><th>指数</th><th>区间</th><th>总收益率</th><th>年化收益率</th></tr></thead>
       <tbody>__ROWS__</tbody>
     </table>
+    <p class="tip">注：中证A500 于 2024 年发布，2024 年之前为指数回溯计算值；其余指数为同期实际发布值。</p>
   </div>
   <p class="foot">数据来源：中证指数官网（csindex.com.cn）· 生成时间：__GEN_TIME__ · 仅供参考，非投资建议</p>
 </div>
