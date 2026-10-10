@@ -78,7 +78,7 @@ def main():
         stats = generate_chart.run(use_demo=False, out_path="index.html")
         if not stats:
             raise RuntimeError("生成成功但未得到任何指数统计")
-    except Exception as e:
+    except (Exception, SystemExit) as e:   # 连 sys.exit 也兜住，确保绝不静默失败
         print(f"[FAIL] 数据生成失败: {e}", file=sys.stderr)
         # 失败也要推送一条通知，绝不静默
         try:
