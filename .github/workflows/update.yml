@@ -23,7 +23,7 @@ jobs:
     env:
       SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}   # 微信推送 Key（必填）
       SITE_URL: ${{ secrets.SITE_URL }}               # 图表页地址（微信卡片里的链接）
-      PAGES_TOKEN: ${{ secrets.PAGES_TOKEN }}         # 推送到公开 Pages 仓库用的令牌
+      PAGES_DEPLOY_KEY: ${{ secrets.PAGES_DEPLOY_KEY }}  # 公开仓库的 Deploy Key 私钥
       PAGES_REPO: cjmme/six-worth-chart-pages         # 仅存放网页的公开仓库
     steps:
       - name: 检出代码
@@ -45,7 +45,13 @@ jobs:
         if: steps.run.outputs.generated == 'true'
         run: |
           set -e
-          git clone --depth 1 "https://x-access-token:${PAGES_TOKEN}@github.com/${PAGES_REPO}.git" pages_repo
+          # 用 Deploy Key 走 SSH 认证（权限只限于那一个公开仓库，比 PAT 更安全）
+          mkdir -p ~/.ssh
+          printf '%s\n' "$PAGES_DEPLOY_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no"
+          git clone --depth 1 "git@github.com:${PAGES_REPO}.git" pages_repo
           cp index.html pages_repo/index.html
           cd pages_repo
           git config user.name "chart-bot"
