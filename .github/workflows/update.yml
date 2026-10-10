@@ -7,6 +7,11 @@ on:
   schedule:
     - cron: '10 8 * * 1-5'        # UTC 08:10 = 北京 16:10，周一~周五
   workflow_dispatch:              # 允许手动触发（Actions 页 -> Run workflow）
+    inputs:
+      force:
+        description: '忽略交易日判断，强制执行（补跑/测试用）'
+        type: boolean
+        default: false
 
 concurrency:
   group: a-share-daily
@@ -24,6 +29,7 @@ jobs:
       SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}   # 微信推送 Key（必填）
       SITE_URL: ${{ secrets.SITE_URL }}               # 图表页地址（微信卡片里的链接）
       PAGES_DEPLOY_KEY: ${{ secrets.PAGES_DEPLOY_KEY }}  # 公开仓库的 Deploy Key 私钥
+      FORCE_RUN: ${{ github.event.inputs.force || 'false' }}  # 手动触发时可强制忽略交易日
       PAGES_REPO: cjmme/six-worth-chart-pages         # 仅存放网页的公开仓库
     steps:
       - name: 检出代码
