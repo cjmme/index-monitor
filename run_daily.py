@@ -93,16 +93,21 @@ def main():
         set_output("generated", "false")
         sys.exit(1)
 
-    # 成功
+    # 成功（若有指数拉取失败，在推送里明确提示，绝不静默降级）
+    missing = getattr(generate_chart, "MISSING", [])
+    miss_note = ""
+    if missing:
+        miss_note = (f"\n\n> ⚠️ 以下指数本次拉取失败，图中暂缺：{'、'.join(missing)}")
+        print(f"[WARN] 部分指数缺失：{missing}")
     summary = build_summary_markdown(stats)
     data_end = stats[0]["end"]
     url = site_url()
     content = (
         f"**数据日期**：{data_end}\n\n"
         f"{summary}\n\n"
-        f"查看交互图：{url}"
+        f"查看交互图：{url}{miss_note}"
     )
-    push_safe(title=f"A股六值得指数·盘后({today})", content=content, msg_type="markdown")
+    push_safe(title=f"A股值得指数·盘后({today})", content=content, msg_type="markdown")
     set_output("generated", "true")
     return 0
 
