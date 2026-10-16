@@ -47,21 +47,23 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 
 # 全部为「全收益」指数（含分红再投资），长期对比才公平
 #   source=csindex -> 中证官网；source=em -> 东方财富（secid 格式 市场.代码，0=深 1=沪）
+# 颜色与用户原图保持一致（从原图像素采样）：
+#   红利=红 信息=金黄 创业板=浅蓝 消费=粉 A500=深蓝 医药=青绿
 INDICES = [
     {"name": "中证红利", "code": "H00922", "source": "csindex",
-     "color": "#E07B39", "drift": 0.09, "vol": 0.14},
+     "color": "#FE0000", "drift": 0.09, "vol": 0.14},
     {"name": "全指信息", "code": "H00993", "source": "csindex",
-     "color": "#5B8FF9", "drift": 0.12, "vol": 0.28},
+     "color": "#FEC000", "drift": 0.12, "vol": 0.28},
     {"name": "创业板指", "code": "399606", "sources": ["cni", "em"], "em_code": "0.399606",
-     "color": "#2C3E66", "drift": 0.11, "vol": 0.32},
+     "color": "#81AAFE", "drift": 0.11, "vol": 0.32},
     {"name": "全指消费", "code": "H00990", "source": "csindex",
-     "color": "#2E8B57", "drift": 0.14, "vol": 0.22},
+     "color": "#D86ECB", "drift": 0.14, "vol": 0.22},
     # 中证A500 全收益：中证官网的「衍生指数」编码 = 主代码 + 币种 + 类型码
     # （000510CNY010 = 全收益，000510CNY020 = 净收益）
     {"name": "中证A500", "code": "000510CNY010", "source": "csindex",
-     "color": "#6B7280", "drift": 0.08, "vol": 0.19},
+     "color": "#0000FE", "drift": 0.08, "vol": 0.19},
     {"name": "全指医药", "code": "H00991", "source": "csindex",
-     "color": "#E0B020", "drift": 0.10, "vol": 0.24},
+     "color": "#00CAA6", "drift": 0.10, "vol": 0.24},
 ]
 
 START_DATE = "20100531"          # 起点 2010-05-31，归一化 = 1.0
@@ -467,7 +469,7 @@ def render_html(series_map, stats, out_path, inline=True):
             f"<tr><td><span class='dot' style='background:{r['color']}'></span>{r['name']}</td>"
             f"<td>{r['start']} ~ {r['end']}</td>"
             f"<td class='num {cls}'>{r['total']:+.1%}</td>"
-            f"<td class='num {cls}'>{r['annual']:+.1%}</td></tr>"
+            f"<td class='num {cls}'>{r['annual']:+.2%}</td></tr>"
         )
 
     title = f"A 股 {len(stats)} 个「值得」指数（全收益视角）"
