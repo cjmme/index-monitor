@@ -77,7 +77,7 @@ def upload_index_html(local_path, repo, token, branch="main"):
 def build_summary(stats):
     lines = ["| 指数 | 总收益率 | 年化收益率 |", "| --- | --- | --- |"]
     for r in stats:
-        lines.append(f"| {r['name']} | {r['total']:+.1%} | {r['annual']:+.1%} |")
+        lines.append(f"| {r['name']} | {r['total']:+.1%} | {r['annual']:+.2%} |")
     return "\n".join(lines)
 
 
