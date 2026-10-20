@@ -70,5 +70,5 @@ if __name__ == "__main__":
         print(__doc__)
         sys.exit(1)
     build(*sys.argv[1:4],
-          *[sys.argv[4:5][0] if len(sys.argv) > 4 else "six-worth-chart.html",
-            sys.argv[5:6][0] if len(sys.argv) > 5 else "drawdown-monitor.html"])
+          file_a=sys.argv[4] if len(sys.argv) > 4 else "six-worth-chart.html",
+          file_b=sys.argv[5] if len(sys.argv) > 5 else "drawdown-monitor.html")

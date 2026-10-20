@@ -80,7 +80,7 @@ jobs:
           export GIT_SSH_COMMAND="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no"
           git clone --depth 1 "git@github.com:${PAGES_REPO}.git" pages_repo
           python3 build_combined.py six-worth/index.html drawdown/dashboard.html pages_repo/
-          rm -f pages_repo/six-worth-chart.html pages_repo/drawdown-monitor.html
+          rm -f pages_repo/page-a.html pages_repo/page-b.html   # 清理早期命名的残留
           cd pages_repo
           git config user.name "chart-bot"
           git config user.email "chart-bot@users.noreply.github.com"
