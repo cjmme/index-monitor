@@ -1,0 +1,116 @@
+name: daily
+
+# 每日盘后流程（北京时间 18:10，交易日）：
+#   STEP1  six-worth/ 生成器（SCT_DRY_RUN=1，只产出消息不推送）
+#   STEP2  drawdown/ 回撤监控（--out-file 只产出消息）
+#   STEP3  数据快照 commit 回本仓库（six-worth/data + drawdown/data）
+#   STEP4  build_combined.py 合成单页，发布到 index-monitor-pages
+#   STEP5  两块消息合并为一次 Server酱 微信推送
+
+on:
+  schedule:
+    - cron: '10 10 * * 1-5'       # UTC 10:10 = 北京 18:10，周一~周五
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '忽略交易日判断，强制执行（补跑/测试用）'
+        type: boolean
+        default: false
+
+concurrency:
+  group: index-monitor-daily
+  cancel-in-progress: false
+
+permissions:
+  contents: write                  # STEP3 快照 commit 需要
+
+env:
+  SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}
+  SITE_URL: ${{ secrets.SITE_URL }}
+  PAGES_DEPLOY_KEY: ${{ secrets.PAGES_DEPLOY_KEY }}
+  PAGES_REPO: cjmme/index-monitor-pages
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          ref: main                # 确保快照 commit 推回 main
+
+      - name: 配置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      # ---- STEP1: 六值指数生成器（不发送，产出 six-worth/msg.md + index.html）----
+      - name: STEP1 生成六值图表与消息
+        id: sw
+        working-directory: six-worth
+        env:
+          SCT_DRY_RUN: '1'
+          FORCE_RUN: ${{ github.event.inputs.force || 'false' }}
+        run: python3 run_daily.py
+
+      # ---- STEP2: 回撤监控（只产出消息，不发送；全球指数，A股休市日照常运行）----
+      - name: STEP2 运行回撤监控
+        run: python3 drawdown/monitor.py --out-file /tmp/dd_msg.md
+
+      # ---- STEP3: 数据快照 commit 回本仓库 ----
+      - name: STEP3 提交数据快照
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add six-worth/data drawdown/data || true
+          git diff --cached --quiet || git commit -m "数据快照 $(date -u +%F)"
+          git push
+
+      # ---- STEP4: 合成单页发布到 index-monitor-pages ----
+      - name: STEP4 发布到 Pages
+        run: |
+          set -e
+          mkdir -p ~/.ssh
+          printf '%s\n' "$PAGES_DEPLOY_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no"
+          git clone --depth 1 "git@github.com:${PAGES_REPO}.git" pages_repo
+          python3 build_combined.py six-worth/index.html drawdown/dashboard.html pages_repo/
+          rm -f pages_repo/six-worth-chart.html pages_repo/drawdown-monitor.html
+          cd pages_repo
+          git config user.name "chart-bot"
+          git config user.email "chart-bot@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "页面无变化，跳过提交"
+          else
+            git commit -m "更新 $(date -u +%F)"
+            git push origin HEAD:main
+          fi
+
+      # ---- STEP5: 两块内容合并为一次 Server酱 推送（A股休市日只推回撤部分）----
+      - name: STEP5 合并推送微信
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+          sys.path.insert(0, 'six-worth')
+          import notify
+
+          sw_p = pathlib.Path('six-worth/msg.md')
+          dd_p = pathlib.Path('/tmp/dd_msg.md')
+          sw  = sw_p.read_text(encoding='utf-8') if sw_p.exists() else ''
+          dd  = dd_p.read_text(encoding='utf-8') if dd_p.exists() else ''
+          if not dd and not sw:
+              print('两块均无内容，跳过推送'); raise SystemExit(0)
+
+          parts, title = [], '每日指数监控'
+          if dd:
+              parts.append('## 📉 历史最大回撤\n\n' + dd)
+              m = re.search(r'\*\*(.+?)（', dd)
+              if '跌破' in dd:
+                  title = (f'指数警报:{m.group(1)}跌破档位' if m else '指数警报')[:32]
+          if sw:
+              parts.append('## 📈 六值指数\n\n' + sw)
+          notify.send(title=title, content='\n\n---\n\n'.join(parts), msg_type='markdown')
+          PY

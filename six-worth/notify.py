@@ -93,9 +93,8 @@ def send_serverchan(key, title, content):
     except Exception:
         pass
     new_url = (
-        "https://sctapi.ftqq.com/SEND"
-        f"?sendkey={urllib.parse.quote(key)}"
-        f"&title={urllib.parse.quote(title)}"
+        f"https://sctapi.ftqq.com/{urllib.parse.quote(key)}.send"
+        f"?title={urllib.parse.quote(title)}"
         f"&desp={urllib.parse.quote(content)}"
     )
     with urllib.request.urlopen(new_url, timeout=15) as r:
@@ -118,6 +117,13 @@ def send_wecom(webhook, title, content, msg_type):
 
 def send(title, content, msg_type="markdown", channel=None):
     """统一发送入口（可被代码调用）。失败抛异常。"""
+    # SCT_DRY_RUN=1：不真正推送，把内容写到当前目录 msg.md，供上层合并推送
+    if os.environ.get("SCT_DRY_RUN", "").strip() == "1":
+        out = os.path.join(os.getcwd(), "msg.md")
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(content)
+        print(f"[DRY-RUN] 推送改为写入 {out}")
+        return out
     channel, cfg = resolve(channel)
     placeholders = ("", None, "替换为你的SendKey",
                    "替换为你的Token", "替换为你的企业微信机器人Webhook")

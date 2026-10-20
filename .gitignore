@@ -1,13 +1,17 @@
 # 含密钥的本地配置（不要提交；CI 用 Secrets 注入）
-config.json
+six-worth/config.json
 
 # Python 缓存
 __pycache__/
 *.pyc
 
-# 可选：本地生成的网页（CI 每次重新生成；如需保留初始 demo 可注释掉）
-# index.html
+# 运行产物
+drawdown/dashboard.html
+drawdown/reports/
+six-worth/out/
+msg.md
 
 # 环境/缓存
 .cloudstudio
-__pycache__/
+.venv/
+.DS_Store
