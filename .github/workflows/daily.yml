@@ -65,9 +65,17 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add six-worth/data drawdown/data || true
-          git diff --cached --quiet || git commit -m "数据快照 $(date -u +%F)"
-          git push
+          # 只提交实际存在的数据目录（六值模块暂无 data/ 时跳过，避免 pathspec 报错）
+          for d in six-worth/data drawdown/data; do
+            [ -d "$d" ] && git add "$d"
+          done
+          if git diff --cached --quiet; then
+            echo "数据无变化，跳过提交"
+          else
+            git commit -m "数据快照 $(date -u +%F)"
+            git pull --rebase -q origin main || true    # 与并发提交/手动推送兼容
+            git push
+          fi
 
       # ---- STEP4: 合成单页发布到 index-monitor-pages ----
       - name: STEP4 发布到 Pages
