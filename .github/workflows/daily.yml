@@ -44,6 +44,9 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: 安装依赖
+        run: pip3 install requests || true   # drawdown/ 抓取需要；失败不阻断
+
       # ---- STEP1: 六值指数生成器（不发送，产出 six-worth/msg.md + index.html）----
       - name: STEP1 生成六值图表与消息
         id: sw
