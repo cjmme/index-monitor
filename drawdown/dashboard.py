@@ -104,11 +104,12 @@ def _n(x):
     return f"{round(float(x), 2):,.2f}".rstrip("0").rstrip(".") if abs(float(x)) < 1e12 else "—"
 
 
-def _mon_band(close, peak):
-    """监控行当前回撤所处档位：返回 0/50/60/70/80（未跌破50%返回0）。"""
-    if not close or not peak or close >= peak:
+def _mon_band(low, peak):
+    """监控行所处回撤档位：返回 0/50/60/70/80（未跌破50%返回0）。
+    口径与「最大跌幅」列保持一致：用该轮最低点对最高点计算，而非今日点位。"""
+    if not low or not peak or low >= peak:
         return 0
-    dd = (1 - close / peak) * 100
+    dd = (1 - low / peak) * 100
     for t in (80, 70, 60, 50):
         if dd >= t:
             return t
@@ -147,6 +148,10 @@ def build_dashboard_html(rows, thresholds, new_low, today):
             # 监控行: 顶点固定, 最低点/最低日期由 monitor.py 每日刷新(可能不是今日)
             if low is None:
                 low = r["close"]
+            # 运行期若创过更低, 用运行期值和日期(提前到这里, 使 最低/最大跌幅/档位/持续天数 口径一致)
+            rl = runtime_lows.get(k)
+            if rl and _lv(rl) < low:
+                low, low_date = _lv(rl), _dt(rl) or low_date
             if not days and low_date:
                 try:
                     days = (dt.date.fromisoformat(low_date)
@@ -171,7 +176,7 @@ def build_dashboard_html(rows, thresholds, new_low, today):
         row_cls, tag = "", ""
         if new_low.get(k):
             row_cls, tag = ' class="newlow"', ' <span class="tag">新低</span>'
-        band = _mon_band(r["close"], peak)
+        band = _mon_band(low, peak)
         if is_mon:
             row_cls = (f' class="mon b{band}"' if not row_cls
                        else f' class="mon b{band} newlow"')
@@ -180,10 +185,6 @@ def build_dashboard_html(rows, thresholds, new_low, today):
                     f'<b class="m1">监控</b><b class="m2">归档</b></span>')
             if band:
                 tag += f' <span class="btag b{band}">跌破{band}%</span>'
-            # 运行期若创过更低, 用运行期值和日期
-            rl = runtime_lows.get(k)
-            if rl and _lv(rl) < low:
-                low, low_date = _lv(rl), _dt(rl) or low_date
             # [监控数据四舍五入保留整数位]
             peak_s, low_s, close_s = f"{round(peak)}", f"{round(low)}", f"{round(r['close'])}"
             lv1, lv2 = f"{round(peak*0.3)}", f"{round(peak*0.2)}"
