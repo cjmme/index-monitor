@@ -222,6 +222,7 @@ th{{color:#7d8590;border-bottom:1px solid #30363d}} td.name{{text-align:left;col
 .mtag.archbtn:hover{{color:#f0883e;border-color:#f0883e}}
 .mtag.archbtn:hover .m1{{display:none}}
 .mtag.archbtn:hover .m2{{display:inline}}
+@media (hover:none){{.mtag .m2{{display:inline}} .mtag .m2:before{{content:" / "}}}}
 .btag{{font-size:11px;border-radius:3px;padding:0 4px;margin-left:4px}}
 .btag.b50{{color:#d29922;border:1px solid #d29922}}
 .btag.b60{{color:#f0883e;border:1px solid #f0883e}}
