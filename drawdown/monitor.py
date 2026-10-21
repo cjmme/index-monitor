@@ -259,8 +259,7 @@ def main():
         except (ValueError, KeyError):
             days = 0
         since_year = info["since"][:4]
-        label = f"{info['idx']}({since_year}年顶)" if since_year != str(year) \
-            else f"{info['idx']}(今年)"
+        label = info["idx"]          # 指数列不再带(今年)/(2024年顶)后缀
         ytd_eps.append({"idx": label, "code": code,
                         "src": src_by_code.get(code, "ytd"),
                         "peak_date": info["high_date"], "peak": info["high"],

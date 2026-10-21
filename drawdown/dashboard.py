@@ -156,7 +156,7 @@ def build_dashboard_html(rows, thresholds, new_low, today):
         # 新低高亮
         row_cls, tag = "", ""
         if new_low.get(k):
-            row_cls, tag = ' class="newlow"', ' <span class="tag">🟠新低</span>'
+            row_cls, tag = ' class="newlow"', ' <span class="tag">新低</span>'
         spark = _spark(hist_all.get(k, {}).get("closes", []))
         is_mon = bool(ep.get("monitor"))
         band = _mon_band(r["close"], peak)
@@ -220,7 +220,7 @@ th{{color:#7d8590;border-bottom:1px solid #30363d}} td.name{{text-align:left;col
 最大跌幅 = 最低/最高-1；持续天数 = 最高日期到最低日期的自然日天数（进行中按至今日计）；
 70位 = 最高×30%，80位 = 最高×20%（代表再跌到该点位即为跌去 70%/80%）；
 今日点位 = 最近一次收盘价（每日收盘后更新）。<br>
-<b>颜色</b>：🔴最高列 ／ 🟢最低列 ／ 🔵蓝底行 = <b>监控项</b>（顶点为今年最高点；中证红利、证券公司以 2024 年高点为顶点，已单独标注）｜
+<b>颜色</b>：🔴最高列 ／ 🟢最低列 ／ 蓝底行 = <b>监控项</b>（顶点默认取今年最高点；中证红利、证券公司以 2024 年高点为顶点，见“最高日期”列）｜
 监控行左边框与徽标按当前回撤档位：<span style="color:#d29922">50%</span> /
 <span style="color:#f0883e">60%</span> / <span style="color:#f85149">70%</span> /
 <span style="color:#ff4d6d">80%</span>｜🟠橙底 = 今日收盘创监控以来新低<br>
