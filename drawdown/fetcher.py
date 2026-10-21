@@ -250,7 +250,7 @@ def _csindex_ytd(code, start, end):
                      float(r.get("low") or r["close"])) for r in d if r.get("tradeDate")]
             if rows:
                 rows.sort()
-                return _after_high_low(rows, exclude_today=end)
+                return rows
         except Exception:
             pass
         time.sleep(0.5)
@@ -267,8 +267,7 @@ def _tencent_ytd(code, start, end):
         d = r.json().get("data", {}).get(sym, {})
         rows = d.get("qfqday") or d.get("day") or []
         if rows:
-            trip = sorted((x[0], float(x[3]), float(x[4])) for x in rows)
-            return _after_high_low(trip, exclude_today=end)
+            return sorted((x[0], float(x[3]), float(x[4])) for x in rows)
     except Exception:
         pass
     return None
@@ -283,8 +282,8 @@ def _tencent_ytd_retry(code, start, end):
     return None
 
 
-def _nikkei_ytd(year, today=None):
-    """日经官网CSV: 当年行取盘中高低点。"""
+def _nikkei_range(start, end, today=None):
+    """日经官网CSV: 取 [start, end] 区间的盘中高低点(按日期字符串比较, 不限年份)。"""
     try:
         r = requests.get(
             "https://indexes.nikkei.co.jp/nkave/historical/nikkei_stock_average_daily_jp.csv",
@@ -292,17 +291,16 @@ def _nikkei_ytd(year, today=None):
         text = r.content.decode("shift_jis", errors="replace")
         rows = []
         for row in csv.reader(io.StringIO(text)):
-            if len(row) >= 4 and f"/{year}/" not in row[0] and row[0].endswith(f"/{year}"):
-                pass
-            if len(row) >= 4 and row[0].strip().startswith(f"{year}/"):
-                try:
-                    rows.append((row[0].strip().replace("/", "-"),
-                                 float(row[3]), float(row[4])))  # 高値, 安値
-                except ValueError:
-                    continue
+            if len(row) >= 4:
+                d = row[0].strip().replace("/", "-")
+                if len(d) == 10 and start <= d <= end:
+                    try:
+                        rows.append((d, float(row[3]), float(row[4])))  # 高値, 安値
+                    except ValueError:
+                        continue
         if rows:
             rows.sort()
-            return _after_high_low(rows, exclude_today=today)
+            return rows
     except Exception:
         pass
     return None
@@ -328,7 +326,7 @@ def _yahoo_ytd(code, start, end):
                      h, l) for t, h, l in zip(ts, q["high"], q["low"]) if h and l]
             if rows:
                 rows.sort()
-                return _after_high_low(rows, exclude_today=end)
+                return rows
         except Exception:
             continue
     return None
@@ -357,60 +355,98 @@ def _eastmoney_ytd(code, start, end):
                 for x in kl if len(x.split(",")) >= 5]   # 日期, 最高, 最低
         if rows:
             rows.sort()
-            return _after_high_low(rows, exclude_today=end)
+            return rows
     except Exception:
         pass
     return None
 
 
-def ytd_highs(episodes, year, state, monitor_since=None, today=None):
+def monitor_window(code, src, start, end, today=None):
+    """取 [start, end] 区间数据。返回 (hit, src, today_low)
+    hit = (最高, 最高日期, 其后最低, 最低日期), 计算时排除今日未收盘K线;
+    today_low = 今日那根K线的盘中最低(若已收盘则是确定的值), 用于"今日创新低"判定。
+    数据链: 中证官网 → 腾讯K线 → 日经CSV → 东财 → Yahoo兜底。"""
+    today = today or end
+    if src == "nikkei":
+        rows = _nikkei_range(start, end)
+        if rows:
+            return _pack(rows, end, today), "nikkei", _today_low(rows, today)
+    if code[:2] in ("sh", "sz"):
+        csi_code, tx_code = code[2:], code
+    else:
+        csi_code = code
+        tx_code = ("sz" if code.startswith("39") else "sh") + code if code.isdigit() else code
+    for fn, sname in ((lambda: _csindex_ytd(csi_code, start, end), "csindex"),
+                      (lambda: _tencent_ytd_retry(tx_code, start, end), "tencent"),
+                      (lambda: _eastmoney_ytd(code, start, end), "eastmoney"),
+                      (lambda: _yahoo_ytd(YAHOO_CODE_MAP.get(code, code), start, end), "yahoo")):
+        rows = fn()
+        if rows:
+            return _pack(rows, end, today), sname, _today_low(rows, today)
+    return None, "", None
+
+
+def _today_low(rows, today):
+    vals = [l for d, h, l in rows if d == today]
+    return min(vals) if vals else None
+
+
+def _pack(rows, end, today):
+    hit = _after_high_low([r for r in rows if r[0] < today], exclude_today=None)
+    if hit is None:                       # 区间内全是今天: 直接用今天这根
+        hit = _after_high_low(rows, exclude_today=None)
+    return hit
+
+
+def monitor_highs(episodes, state, today=None, rebuild=False,
+                  starts=None, deadline_sec=150):
     """每个指数(按代码去重)的监控顶点及其后的最低点。
-    默认顶点=年内最高点; monitor_since 指定的代码从指定日期起算(如红利/证券公司的2024年顶)。
-    数据链: 中证官网 → 腾讯K线 → 日经CSV → Yahoo兜底。排除今日未收盘K线。
-    返回 {code: {"idx","high","high_date","low","low_date","since","src"}}"""
-    monitor_since = monitor_since or {}
+
+    - 监控起点 starts[code] 由调用方给出 = 该指数所有历史周期中最晚的 low_date
+    - 结果缓存在 state["monitor"][code]: peak/peak_date/low/low_date/last_checked
+      非 rebuild 时只抓 [last_checked, today] 的增量, 与缓存合并
+    - 峰值只升不降、低点只降不升, 跨年不重置(没有年份概念)
+    返回 {code: {"idx","high","high_date","low","low_date","since","src"}}
+    """
     today = today or dt_date.today().isoformat()
-    deadline = time.time() + 150   # 整体限时150秒, 超时的留待下次运行
-    cache = state.setdefault("ytd_highs_v3", {}).setdefault(str(year), {})
+    starts = starts or {}
+    deadline = time.time() + deadline_sec
+    cache = state.setdefault("monitor", {})
     out, seen = {}, set()
     for ep in episodes:
         code = ep["code"]
         if code in seen:
             continue
         seen.add(code)
-        if time.time() > deadline:
+        since = starts.get(code)
+        if not since:
             continue
-        bare = code[2:] if code[:2] in ("sh", "sz") else code
-        since = (monitor_since.get(code) or monitor_since.get(bare)
-                 or f"{year}-01-01")
-        ckey = f"{code}|{since}"
-        if ckey in cache and cache[ckey].get("high"):
-            out[code] = cache[ckey]
+        c = cache.get(code) if not rebuild else None
+        # 增量区间: 有缓存就从上次检查日抓, 否则从监控起点全量抓
+        fetch_from = c["last_checked"] if (c and c.get("last_checked")) else since
+        if time.time() > deadline and c:
+            out[code] = c
             continue
-        if code[:2] in ("sh", "sz"):
-            csi_code, tx_code = code[2:], code
+        hit, src, tlow = monitor_window(code, ep.get("src"), fetch_from, today, today=today)
+        if hit is None:
+            if c:                       # 抓取失败: 沿用缓存并保留原 last_checked
+                out[code] = c
+            continue
+        wh, whd, wl, wld = hit
+        if c and not rebuild:
+            if wh > c["high"]:          # 创新高: 顶点更新, 低点只算新高之后
+                peak, peak_date, low, low_date = wh, whd, wl, wld
+            else:                       # 顶点未变: 低点取更低者
+                peak, peak_date = c["high"], c["high_date"]
+                low, low_date = (wl, wld) if wl < c["low"] else (c["low"], c["low_date"])
         else:
-            csi_code = code
-            tx_code = ("sz" if code.startswith("39") else "sh") + code if code.isdigit() else code
-        hit = _csindex_ytd(csi_code, since, today) if ep["src"] != "nikkei" else None
-        src = "csindex"
-        if hit is None and ep["src"] != "nikkei":
-            hit = _tencent_ytd_retry(tx_code, since, today)
-            src = "tencent"
-        if hit is None and ep["src"] == "nikkei":
-            hit = _nikkei_ytd(year, today=today)
-            src = "nikkei"
-        if hit is None:
-            hit = _eastmoney_ytd(code, since, today)
-            src = "eastmoney"
-        if hit is None:
-            hit = _yahoo_ytd(YAHOO_CODE_MAP.get(code, code), since, today)
-            src = "yahoo"
-        if hit:
-            out[code] = {"idx": ep["idx"], "high": hit[0], "high_date": hit[1],
-                         "low": hit[2], "low_date": hit[3], "since": since, "src": src}
+            peak, peak_date, low, low_date = wh, whd, wl, wld
+        rec = {"idx": ep["idx"], "high": peak, "high_date": peak_date,
+               "low": low, "low_date": low_date, "since": since,
+               "last_checked": today, "src": src, "today_low": tlow}
+        cache[code] = rec
+        out[code] = rec
         time.sleep(0.15)
-    state["ytd_highs_v3"][str(year)] = {**cache, **out}
     return out
 
 

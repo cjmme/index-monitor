@@ -1,11 +1,20 @@
 # -*- coding: utf-8 -*-
-"""指数历史最大回撤分档监控 + Server酱微信提醒
+"""指数历史最大回撤监控（每日更新仪表盘 + 生成推送摘要）
+
+口径:
+  - episodes.json 中 role=history 的历史周期只展示, 不参与提醒
+  - 每个指数最多一行"监控周期": 起点 = 该指数所有历史周期中最晚的 low_date,
+    之后自动找盘中最高点与其后的最低点（峰值只升不降、低点只降不升, 跨年不重置）
+  - 不再有分档警报推送; 每天只产一份摘要, 与六值指数合并成一条微信消息
 
 用法:
-    python3 monitor.py                # 正式运行: 抓行情 -> 判定档位 -> 触发则推送微信 -> 生成报告
-    python3 monitor.py --dry-run      # 只算不发微信
-    python3 monitor.py --digest       # 无论是否触发, 都把今日完整报告推到微信
-    python3 monitor.py --reset        # 清空档位触发状态(重新开始监控)
+    python3 monitor.py                    # 正常运行（增量抓取, 结果缓存进 state.json）
+    python3 monitor.py --dry-run          # 只算不写消息文件
+    python3 monitor.py --out-file M.md    # 把摘要写入文件（供合并推送）
+    python3 monitor.py --rebuild          # 忽略缓存, 从监控起点全量重扫
+    python3 monitor.py --no-cache         # 本次不读写缓存
+    python3 monitor.py --archive "名称@顶点日期"   # 把监控周期冻结为历史周期
+    python3 monitor.py --unarchive "名称@顶点日期" # 把历史周期改回监控周期
 """
 import argparse
 import datetime as dt
@@ -17,11 +26,13 @@ from pathlib import Path
 import requests
 
 sys.path.insert(0, str(Path(__file__).parent))
-from fetcher import fetch_quotes, resolve_auto_peaks, ytd_highs  # noqa: E402
-from dashboard import update_history, build_dashboard_html, build_digest_md  # noqa: E402
+from fetcher import fetch_quotes, monitor_highs  # noqa: E402
+from dashboard import update_snapshot, build_dashboard_html, build_digest_md  # noqa: E402
 
 BASE = Path(__file__).parent
 CONFIG = json.loads((BASE / "config.json").read_text(encoding="utf-8"))
+EPISODES_FILE = BASE / "episodes.json"
+EPISODES = json.loads(EPISODES_FILE.read_text(encoding="utf-8"))["episodes"]
 STATE_FILE = BASE / "data" / "state.json"
 REPORTS = BASE / "reports"
 
@@ -41,58 +52,25 @@ def save_state(state):
 
 
 # ---------------------------------------------------------------- 档位判定
-def evaluate(episodes, quotes, state, thresholds, hysteresis):
-    """返回 (rows, alerts)
-    rows: 每个顶点周期的当前状态
-    alerts: 本次新触发的档位列表
-    状态机: 跌破档位 -> alerted(只报一次); 回升到 档位+hysteresis 之上 -> 重置, 再跌可再报"""
-    rows, alerts = [], []
-    trig = state.setdefault("triggered", {})
-    auto_peaks = state.get("auto_peaks", {})
-
+def evaluate(episodes, quotes, thresholds):
+    """返回 rows: 每个周期(历史行 + 监控行)的当前状态。
+    只做"是否跌破档位"的展示判定, 不再有警报状态机(警报推送已取消)。"""
+    rows = []
     for ep in episodes:
         q = quotes.get(ep["code"])
-        peak = ep["peak"] if ep.get("peak") is not None else auto_peaks.get(ep_id(ep))
+        peak = ep.get("peak")
         if not q or not q.ok or not peak:
-            rows.append({"ep": ep, "error": (q.err if q else "行情缺失") + ("" if peak else "; 顶点未知"),
+            rows.append({"ep": ep, "error": (q.err if q else "行情缺失"),
                          "close": None, "dd": None, "levels": {}, "peak": peak})
             continue
-
         close = q.close
-        dd = close / peak - 1.0  # 负数
+        dd = close / peak - 1.0
         levels = {}
         for t in thresholds:
-            k = f"{ep_id(ep)}|{t}"
-            level_price = peak * (1 - t)
-            breached = dd <= -t
-            prev = trig.get(k)
-            st = "normal"
-            if breached and not prev and ep.get("monitor"):
-                trig[k] = {"since": dt.date.today().isoformat(), "close": close}
-                st = "new"
-                alerts.append({"ep": ep, "t": t, "close": close, "dd": dd,
-                               "level_price": level_price, "peak": peak})
-            elif breached and not prev:
-                st = "display"   # 历史周期: 显示已跌破, 但不提醒
-            elif breached and prev:
-                st = "held"
-            elif prev and dd > -t + hysteresis:
-                del trig[k]
-                st = "reset"
-            elif prev:
-                st = "recovering"
-            levels[t] = {"price": level_price, "breached": breached, "state": st}
+            levels[t] = {"price": peak * (1 - t), "breached": dd <= -t, "state": "display"}
         rows.append({"ep": ep, "close": close, "date": q.date, "dd": dd, "peak": peak,
-                     "levels": levels, "error": None,
-                     "warn": ep.get("unc")})
-
-    # 数据源口径校验: 与表格今日点位差异过大给出提示
-    state["_ref_check"] = {}
-    for r in rows:
-        ep = r["ep"]
-        if r.get("close") and ep.get("ref"):
-            state["_ref_check"][ep_id(ep)] = round((r["close"] / ep["ref"] - 1) * 100, 1)
-    return rows, alerts
+                     "levels": levels, "error": None})
+    return rows
 
 
 # ---------------------------------------------------------------- Server酱
@@ -106,22 +84,7 @@ def serverchan_send(key, title, desp_md):
 
 
 def get_sendkey():
-    v = CONFIG.get("serverchan_sendkey", "env:SERVERCHAN_SENDKEY")
-    if v.startswith("env:"):
-        return os.environ.get(v[4:], "")
-    return v
-
-
-def build_alert_md(alerts, rows):
-    lines = [f"共 **{len(alerts)}** 个档位被跌破（{dt.date.today():%Y-%m-%d}）\n"]
-    for a in alerts:
-        ep = a["ep"]
-        lines.append(
-            f"### {ep['idx']}（{ep['peak_date']} 顶）\n"
-            f"- 顶点 {a['peak']:g} → 现价 **{a['close']:g}**，当前回撤 **{a['dd']*100:.1f}%**\n"
-            f"- 跌破 **{int(a['t']*100)}%档**（档位价 {a['level_price']:g}）\n")
-    lines.append("\n---\n*本提醒为分档首次触发推送；反弹退出档位后自动重置，再次跌破会再次提醒。*")
-    return "\n".join(lines)
+    return os.environ.get("SERVERCHAN_SENDKEY", "")
 
 
 # ---------------------------------------------------------------- 报告
@@ -149,23 +112,8 @@ def build_report_md(rows, thresholds):
                     next_gap = lv["price"] / r["close"] - 1
         gap_s = f"{next_gap*100:+.1f}%" if next_gap is not None else "已破80%"
         dd_s = f"**{r['dd']*100:.1f}%**"
-        warn = " ⚠️" if r.get("warn") else ""
-        L.append(f"| {ep['idx']}{warn} | {ep['peak_date']} | {r['peak']:g} | {r['close']:g} | {dd_s} | " + " | ".join(marks) + f" | {gap_s} |")
-    bad = {k: v for k, v in state_ref_check(rows).items() if abs(v) > 8}
-    if bad:
-        L.append("\n## ⚠️ 口径校验异常（现价与表格今日点位差异>8%，请核对指数代码）")
-        for k, v in bad.items():
-            L.append(f"- {k}: {v:+.1f}%")
+        L.append(f"| {ep['idx']} | {ep['peak_date']} | {r['peak']:g} | {r['close']:g} | {dd_s} | " + " | ".join(marks) + f" | {gap_s} |")
     return "\n".join(L)
-
-
-def state_ref_check(rows):
-    out = {}
-    for r in rows:
-        ep = r["ep"]
-        if r.get("close") and ep.get("ref"):
-            out[ep["idx"] + "@" + ep["peak_date"]] = round((r["close"] / ep["ref"] - 1) * 100, 1)
-    return out
 
 
 HTML_TMPL = """<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
@@ -219,129 +167,172 @@ def build_report_html(rows, thresholds):
     return HTML_TMPL.format(today=dt.date.today(), ths=ths, rows="\n".join(trs))
 
 
+# ---------------------------------------------------------------- 归档 / 解档
+def _save_episodes(eps):
+    doc = json.loads(EPISODES_FILE.read_text(encoding="utf-8"))
+    doc["episodes"] = eps
+    EPISODES_FILE.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def archive(ep_id_str, state, unarchive=False):
+    """把监控周期冻结成历史周期(或反向)。返回提示文本。"""
+    idx, _, peak_date = ep_id_str.partition("@")
+    eps = json.loads(EPISODES_FILE.read_text(encoding="utf-8"))["episodes"]
+    hit = [e for e in eps if e["idx"] == idx and e["peak_date"] == peak_date]
+    if not hit:
+        return f"未找到周期: {ep_id_str}"
+    ep = hit[0]
+    ep["role"] = "history" if not unarchive else "monitor"
+    ep["ongoing"] = False if not unarchive else True
+    if not unarchive and not ep.get("days"):
+        try:
+            ep["days"] = (dt.date.fromisoformat(ep["low_date"])
+                          - dt.date.fromisoformat(ep["peak_date"])).days
+        except (ValueError, KeyError):
+            pass
+    _save_episodes(eps)
+    # 清掉该代码的监控缓存, 下次运行自动从新的起点开始一轮监控
+    code = ep["code"]
+    state.get("monitor", {}).pop(code, None)
+    save_state(state)
+    verb = "已归档为历史周期" if not unarchive else "已改回监控周期"
+    return f"{ep_id_str} {verb}；下次运行将从该指数最晚低点之后自动开启新的监控周期"
+
+
 # ---------------------------------------------------------------- 主流程
+def monitor_starts(eps):
+    """每个指数的监控起点 = 它所有历史周期中最晚的 low_date（低点必晚于高点）。"""
+    out = {}
+    for e in eps:
+        d = e.get("low_date") or e["peak_date"]
+        if e["code"] not in out or d > out[e["code"]]:
+            out[e["code"]] = d
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--digest", action="store_true")
-    ap.add_argument("--reset", action="store_true")
-    ap.add_argument("--out-file", metavar="MD", help="把微信消息内容写入该文件而不发送(用于与其它项目合并推送)")
+    ap.add_argument("--out-file", metavar="MD", help="把摘要写入该文件而不发送(用于与其它项目合并推送)")
+    ap.add_argument("--rebuild", action="store_true", help="忽略缓存, 从监控起点全量重扫")
+    ap.add_argument("--no-cache", action="store_true", help="本次不读写监控缓存")
+    ap.add_argument("--archive", metavar="ID", help='归档: 冻结为历史周期, 例 "中国互联@2021-02-16"')
+    ap.add_argument("--unarchive", metavar="ID", help="解档: 历史周期改回监控周期")
     args = ap.parse_args()
 
-    if args.reset and STATE_FILE.exists():
-        STATE_FILE.unlink()
     state = load_state()
-    if args.reset:
-        state = {}
+    if args.no_cache:
+        state.pop("monitor", None)
 
-    episodes = CONFIG["episodes"]
+    if args.archive or args.unarchive:
+        print(archive(args.archive or args.unarchive, state, unarchive=bool(args.unarchive)))
+        return
+
     thresholds = CONFIG["thresholds"]
-    hyst = CONFIG.get("hysteresis", 0.02)
+    episodes = [dict(e) for e in EPISODES]          # 副本, 避免污染文件数据
+    for e in episodes:
+        if e["low_date"] < e["peak_date"]:
+            print(f"  ⚠️ 数据异常(低点早于高点): {e['idx']}@{e['peak_date']}")
 
-    # —— 监控口径：历史周期(2007/2015/2021...)仅用于表格展示;
-    #    真正监控的是每个指数的"今年最高点"回撤, 每年自动重置。
-    #    排序：每个指数的今年监控行插在它自己历史数据的最后一条下面。
-    year = dt.date.today().year
-    monitor_since = CONFIG.get("monitor_since", {})
-    # config 中显式标记 monitor=True 的"现行监控行"(如全指消费2021顶等), 不再生成其(今年)行
-    config_monitor_codes = {ep["code"] for ep in episodes if ep.get("monitor")}
-    src_by_code = {ep["code"]: ep.get("src") for ep in episodes}   # 供"来源"列显示
-    ytd = ytd_highs(episodes, year, state, monitor_since=monitor_since)
-    n_hist = len(episodes)
+    # —— 监控周期: 起点自动推导(该指数最晚的历史低点), 结果增量缓存 ——
+    starts = monitor_starts(episodes)
+    mon_codes = {e["code"] for e in episodes if e["role"] == "monitor"}
+    src_by_code = {e["code"]: e.get("src") for e in episodes}
+    mon = monitor_highs(episodes, state, rebuild=args.rebuild, starts=starts)
+
     ytd_eps = []
-    for code, info in ytd.items():
-        if code in config_monitor_codes:
-            continue   # 已有现行监控行, 不重复
-        # 监控行字段与历史行同构: 顶点/最高日期 + 其后的最低/最低日期 + 持续天数
+    for code, info in mon.items():
+        if code in mon_codes:
+            continue        # 该指数的监控行已在 episodes.json 中, 不重复生成
         try:
             days = (dt.date.fromisoformat(info["low_date"])
                     - dt.date.fromisoformat(info["high_date"])).days
         except (ValueError, KeyError):
             days = 0
-        since_year = info["since"][:4]
-        label = info["idx"]          # 指数列不再带(今年)/(2024年顶)后缀
-        ytd_eps.append({"idx": label, "code": code,
-                        "src": src_by_code.get(code, "ytd"),
+        ytd_eps.append({"idx": info["idx"], "code": code,
+                        "src": src_by_code.get(code, info.get("src")),
                         "peak_date": info["high_date"], "peak": info["high"],
                         "low": info["low"], "low_date": info["low_date"],
-                        "days": days, "yr": since_year, "ref": None,
-                        "monitor": True, "ongoing": True})
-    hist = episodes[:n_hist]
-    for ep in hist:
-        ep["monitor"] = bool(ep.get("monitor"))   # 仅 config 显式标记的为监控行
-    # 监控行按指数名归组(标签可能是"(今年)"或"(2024年顶)")
-    by_idx = {ep["idx"].split("(")[0]: ep for ep in ytd_eps}
+                        "days": days, "yr": info["high_date"][:4],
+                        "role": "monitor", "ongoing": True})
+
+    # episodes.json 中的监控行: 用抓到的最新低点刷新(顶点保持文件中的历史高点)
+    for e in episodes:
+        if e["role"] != "monitor":
+            continue
+        info = mon.get(e["code"])
+        if not info:
+            continue
+        e["src"] = info.get("src", e["src"])
+        if info["low"] < (e.get("low") or 1e18):
+            e["low"], e["low_date"] = info["low"], info["low_date"]
+        try:
+            e["days"] = (dt.date.fromisoformat(e["low_date"])
+                         - dt.date.fromisoformat(e["peak_date"])).days
+        except (ValueError, KeyError):
+            pass
+
+    # 排序: 每个指数的监控行插在它自己历史数据的最后一条下面
+    by_idx = {e["idx"]: e for e in ytd_eps}
     last_pos = {}
-    for i, ep in enumerate(hist):
-        last_pos[ep["idx"]] = i
+    for i, e in enumerate(episodes):
+        last_pos[e["idx"]] = i
     ordered = []
-    for i, ep in enumerate(hist):
-        ordered.append(ep)
-        if last_pos.get(ep["idx"]) == i and ep["idx"] in by_idx:
-            ordered.append(by_idx.pop(ep["idx"]))   # 今年监控行归入本指数
-    ordered.extend(by_idx.values())                 # 未匹配到的放末尾
+    for i, e in enumerate(episodes):
+        ordered.append(e)
+        if last_pos.get(e["idx"]) == i and e["idx"] in by_idx:
+            ordered.append(by_idx.pop(e["idx"]))
+    ordered.extend(by_idx.values())          # 未匹配到的放末尾
     episodes = ordered
-    n_codes = len({ep["code"] for ep in CONFIG["episodes"]})
-    print(f"历史周期(仅展示): {n_hist} 个 | 今年最高点(监控): {len(ytd)}/{n_codes} 个指数")
-    miss = [ep["idx"] for ep in CONFIG["episodes"]
-            if ep["code"] not in ytd and ep["code"] not in {e["code"] for e in ytd_eps}]
+
+    n_hist = sum(1 for e in episodes if e["role"] == "history")
+    print(f"历史周期(仅展示): {n_hist} 个 | 监控周期: {len(episodes) - n_hist} 个")
+    miss = [e["idx"] for e in episodes
+            if e["role"] == "monitor" and e["code"] not in mon]
     if miss:
-        print(f"  ⚠️ 年内高点未获取(数据源限流?): {', '.join(sorted(set(miss)))}")
+        print(f"  ⚠️ 监控数据未获取(数据源限流?): {', '.join(sorted(set(miss)))}")
 
     print("抓取行情...")
     quotes = fetch_quotes(episodes)
     ok_n = sum(1 for q in quotes.values() if q.ok)
     print(f"  行情源返回 {ok_n}/{len(quotes)}")
 
-    if resolve_auto_peaks(episodes, quotes, state):
-        print("  自动顶点已更新(进行中的新高)")
-    save_state(state)
-
-    rows, alerts = evaluate(episodes, quotes, state, thresholds, hyst)
-    new_low = update_history(rows, state)
+    rows = evaluate(episodes, quotes, thresholds)
+    new_low = update_snapshot(rows, state, mon)
     save_state(state)
 
     REPORTS.mkdir(exist_ok=True)
-    md = build_report_md(rows, thresholds)
-    html = build_report_html(rows, thresholds)
-    (REPORTS / f"{dt.date.today()}.md").write_text(md, encoding="utf-8")
-    html_path = REPORTS / f"{dt.date.today()}.html"
-    html_path.write_text(html, encoding="utf-8")
-    dash_path = BASE / "dashboard.html"
-    dash_path.write_text(build_dashboard_html(rows, thresholds, new_low, dt.date.today()),
-                         encoding="utf-8")
+    (REPORTS / f"{dt.date.today()}.md").write_text(build_report_md(rows, thresholds), encoding="utf-8")
+    (REPORTS / f"{dt.date.today()}.html").write_text(build_report_html(rows, thresholds), encoding="utf-8")
+    (BASE / "dashboard.html").write_text(
+        build_dashboard_html(rows, thresholds, new_low, dt.date.today()), encoding="utf-8")
     if new_low:
-        print(f"  🟠 今日创监控以来新低: {', '.join(k.split('@')[0] for k in new_low)}")
+        print(f"  今日创监控以来盘中新低: {', '.join(k.split('@')[0] for k in new_low)}")
 
-    # 控制台摘要
-    print(f"\n{'指数':<12s}{'回撤':>9s}  档位状态   [监控=今年最高点]")
+    print(f"\n{'指数':<12s}{'回撤':>9s}  档位   [监控行]")
     for r in rows:
         if r.get("error"):
             print(f"{r['ep']['idx']:<10s}   数据缺失: {r['error']}")
             continue
         marks = "".join("█" if r["levels"][t]["breached"] else "·" for t in thresholds)
-        tag = " ◀监控" if r["ep"].get("monitor") else ""
+        tag = " ◀监控" if r["ep"].get("role") == "monitor" else ""
         print(f"{r['ep']['idx']:<12s}{r['dd']*100:>8.1f}%  {marks}{tag}")
 
-    # 微信推送
-    msg = build_alert_md(alerts, rows) if alerts else build_digest_md(rows, thresholds, dt.date.today())
-    title = (f"回撤警报:{alerts[0]['ep']['idx']}跌破{int(alerts[0]['t']*100)}%" if len(alerts) == 1
-             else (f"回撤警报:{len(alerts)}个档位跌破" if alerts else f"回撤监控日报 {dt.date.today()}"))
+    msg = build_digest_md(rows, thresholds, dt.date.today())
+    title = f"回撤监控日报 {dt.date.today()}"
     if args.out_file:
         Path(args.out_file).write_text(msg, encoding="utf-8")
-        print(f"\n消息内容已写入 {args.out_file} (未发送, 可与其它项目内容合并后统一推送)")
+        print(f"\n摘要已写入 {args.out_file} (未发送, 供合并推送)")
+        return
+    if args.dry_run:
+        print("\n[dry-run] 不推送微信")
         return
     key = get_sendkey()
     if not key:
         print("\n未配置 SERVERCHAN_SENDKEY 环境变量, 跳过微信推送")
-        print("配置方法: export SERVERCHAN_SENDKEY=你的SendKey (https://sct.ftqq.com 获取)")
-    elif args.dry_run:
-        print("\n[dry-run] 不推送微信")
-    elif alerts or args.digest:
+    else:
         ok, err = serverchan_send(key, title, msg)
         print(f"\n微信推送: {'成功' if ok else '失败 ' + err}")
-    else:
-        print("\n无新增触发, 不推送 (加 --digest 可强制推送日报)")
 
 
 if __name__ == "__main__":

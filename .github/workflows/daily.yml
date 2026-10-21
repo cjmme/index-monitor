@@ -20,6 +20,10 @@ on:
         description: '推送微信（取消勾选=只跑数据/发布页面，不推送，节省推送次数）'
         type: boolean
         default: true
+      archive:
+        description: '归档：把监控周期冻结为历史周期，例 "中国互联@2021-02-16"（留空=正常运行）'
+        type: string
+        default: ''
 
 concurrency:
   group: index-monitor-daily
@@ -62,8 +66,14 @@ jobs:
         run: python3 run_daily.py
 
       # ---- STEP2: 回撤监控（只产出消息，不发送；全球指数，A股休市日照常运行）----
-      - name: STEP2 运行回撤监控
-        run: python3 drawdown/monitor.py --out-file /tmp/dd_msg.md
+      - name: STEP2 运行回撤监控（可归档）
+        env:
+          ARCHIVE: ${{ github.event.inputs.archive }}
+        run: |
+          if [ -n "$ARCHIVE" ]; then
+            python3 drawdown/monitor.py --archive "$ARCHIVE"
+          fi
+          python3 drawdown/monitor.py --out-file /tmp/dd_msg.md
 
       # ---- STEP3: 数据快照 commit 回本仓库 ----
       - name: STEP3 提交数据快照

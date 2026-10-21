@@ -1,85 +1,92 @@
 # -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """每日更新的《历史最大回撤》仪表盘：
 - 复刻用户原表格全部列（最高年/最大跌幅/最高/最低/持续天数/70位/80位/今日点位）
-- data/history.json 持续累积每日收盘快照（历史数据不丢）
-- 特殊颜色标记：🟠 今日创监控以来新低 ｜ 🔴 今日新跌破档位 ｜ 进行中周期灰底
-- 每行附走势迷你图（监控期内的每日收盘）"""
+- 历史周期(role=history)来自 episodes.json, 只展示
+- 监控周期(role=monitor)由 monitor.py 自动推导顶点与低点, 结果缓存在 data/state.json
+- 颜色: 最高列红 / 最低列绿 / 监控行按当前回撤档位配色 / 盘中创新低的行橙底
+- 抓取失败时沿用 state.json 里最近一次有效收盘并标注日期"""
 import datetime as dt
 import json
 from pathlib import Path
 
 BASE = Path(__file__).parent
-HIST_FILE = BASE / "data" / "history.json"
 
 
 SRC_CN = {"tencent": "腾讯", "csindex": "中证官网", "sina_hk": "新浪",
           "nikkei": "日经官网", "yahoo": "Yahoo", "ytd": "—"}
 
 
-def _runtime_lows():
+def _load_state():
+
     f = BASE / "data" / "state.json"
+
     if f.exists():
-        return json.loads(f.read_text(encoding="utf-8")).get("runtime_lows", {})
+
+        return json.loads(f.read_text(encoding="utf-8"))
+
     return {}
 
 
-def load_hist():
-    if HIST_FILE.exists():
-        return json.loads(HIST_FILE.read_text(encoding="utf-8"))
-    return {}
 
 
-def _lv(x):
-    return x["v"] if isinstance(x, dict) else x
 
+def update_snapshot(rows, state, mon=None):
 
-def _dt(x):
-    return x.get("d") if isinstance(x, dict) else None
+    """把今日收盘写进 state['last_close']；用盘中最低判定今日是否创监控以来新低。
 
+    先比较后更新, 所以标记只亮当天(除非连续多日天天创新低)。
 
-def update_history(rows, state):
-    """把今日收盘追加进历史快照; 返回 {ep_id: is_new_low}"""
-    hist = load_hist()
+    返回 {ep_id: True}。"""
+
     today = dt.date.today().isoformat()
+
+    last_close = state.setdefault("last_close", {})
+
+    run_low = state.setdefault("run_min_low", {})
+
     new_low = {}
-    lows = state.setdefault("runtime_lows", {})
+
     for r in rows:
+
         ep = r["ep"]
-        if r.get("close") is None:
-            continue
+
         k = f"{ep['idx']}@{ep['peak_date']}"
-        h = hist.setdefault(k, {"idx": ep["idx"], "peak_date": ep["peak_date"],
-                                "dates": [], "closes": []})
-        if h["dates"] and h["dates"][-1] == today:
-            h["closes"][-1] = r["close"]  # 同日重跑覆盖
-        else:
-            h["dates"].append(today)
-            h["closes"].append(r["close"])
-        # 新低判定: 与配置最低 + 监控期最低 比较
-        base_low = ep.get("low")
-        mon_low = lows.get(k)
-        cur = min(x for x in [base_low, _lv(mon_low), r["close"]] if x is not None)
-        is_new = (mon_low is not None and r["close"] < _lv(mon_low)) or \
-                 (mon_low is None and base_low is not None and r["close"] < base_low)
-        if is_new and ep.get("peak") and r["close"] < ep["peak"]:
+
+        if r.get("close") is not None:
+
+            last_close[k] = {"v": r["close"], "d": r.get("date") or today}
+
+        info = (mon or {}).get(ep["code"])
+
+        if not info or info.get("low_date") != today:
+
+            continue                      # 今天没有更低的盘中价
+
+        today_low = info["low"]
+
+        prev = run_low.get(k)
+
+        if prev is None:                  # 首次: 以 episodes 中的历史低点为基线
+
+            base = ep.get("low")
+
+            if base is not None and today_low >= base:
+
+                run_low[k] = {"v": base, "d": ep.get("low_date", today)}
+
+                continue
+
+        if prev is None or today_low < prev["v"]:
+
             new_low[k] = True
-            lows[k] = {"v": cur, "d": today}
-        elif mon_low is None or cur < _lv(mon_low):
-            lows[k] = {"v": cur, "d": _dt(mon_low) or (ep.get("low_date") or today)}
-    HIST_FILE.parent.mkdir(exist_ok=True)
-    HIST_FILE.write_text(json.dumps(hist, ensure_ascii=False), encoding="utf-8")
+
+            run_low[k] = {"v": today_low, "d": today}
+
     return new_low
 
 
-def _spark(closes, w=110, h=26):
-    if len(closes) < 2:
-        return ""
-    lo, hi = min(closes), max(closes)
-    rng = (hi - lo) or 1
-    pts = " ".join(
-        f"{i*w/(len(closes)-1):.1f},{h-2-(c-lo)/rng*(h-4):.1f}" for i, c in enumerate(closes))
-    return (f'<svg width="{w}" height="{h}"><polyline points="{pts}" '
-            f'fill="none" stroke="#58a6ff" stroke-width="1.5"/></svg>')
+
 
 
 def _n(x):
@@ -101,8 +108,9 @@ def _mon_band(close, peak):
 
 
 def build_dashboard_html(rows, thresholds, new_low, today):
-    hist_all = load_hist()
-    runtime_lows = _runtime_lows()
+    state = _load_state()
+    last_close = state.get("last_close", {})
+    runtime_lows = state.get("run_min_low", {})
     trs = []
     for r in rows:
         ep = r["ep"]
@@ -110,10 +118,10 @@ def build_dashboard_html(rows, thresholds, new_low, today):
         peak = r.get("peak") or ep.get("peak")
         if r.get("close") is None:
             # 当日抓取失败: 沿用最近一次有效收盘并标注日期, 避免整行空白
-            h = hist_all.get(k, {})
-            if h.get("closes"):
-                r["close"] = h["closes"][-1]
-                stale_date = h["dates"][-1]
+            lc = last_close.get(k)
+            if lc:
+                r["close"] = lc["v"]
+                stale_date = lc.get("d", "")
                 stale = True
             else:
                 trs.append(
@@ -126,12 +134,11 @@ def build_dashboard_html(rows, thresholds, new_low, today):
         low = ep.get("low")
         low_date = ep.get("low_date", "")
         days = ep.get("days", 0)
-        hist_closes = hist_all.get(k, {}).get("closes", [])
-        if ep.get("monitor"):
-            # 今年监控行: 最低日/最低价/持续天数来自年内K线(可能不是今日, 原样保留)
+        is_mon = bool(ep.get("role") == "monitor")
+        if is_mon:
+            # 监控行: 顶点固定, 最低点/最低日期由 monitor.py 每日刷新(可能不是今日)
             if low is None:
-                cand = [c for c in hist_closes if c is not None] + [r["close"]]
-                low = min(cand)
+                low = r["close"]
             if not days and low_date:
                 try:
                     days = (dt.date.fromisoformat(low_date)
@@ -142,28 +149,26 @@ def build_dashboard_html(rows, thresholds, new_low, today):
                 low_date = "今日(进行中)"
         else:
             if low is None:
-                cand = [c for c in hist_closes if c is not None] + [r["close"]]
-                low = min(cand)
+                low = r["close"]
             if ep.get("ongoing"):
                 low_date = "进行中 今日"
-                low = min(low, r["close"])
+                low = min(low, r["close"]) if r["close"] is not None else low
             if not days:
                 try:
                     days = (dt.date.today() - dt.date.fromisoformat(ep["peak_date"])).days
                 except ValueError:
                     days = 0
         max_dd = (low / peak - 1) * 100 if (low and peak) else 0
-        # 新低高亮
+        # 新低高亮（今日盘中价创监控以来新低）
         row_cls, tag = "", ""
         if new_low.get(k):
             row_cls, tag = ' class="newlow"', ' <span class="tag">新低</span>'
-        spark = _spark(hist_all.get(k, {}).get("closes", []))
-        is_mon = bool(ep.get("monitor"))
         band = _mon_band(r["close"], peak)
         if is_mon:
             row_cls = (f' class="mon b{band}"' if not row_cls
                        else f' class="mon b{band} newlow"')
             tag += ' <span class="mtag">监控</span>'
+            tag += (f' <button class="arch" onclick="arch(this,\'' + k.replace("'", "") + '\')">归档</button>')
             if band:
                 tag += f' <span class="btag b{band}">跌破{band}%</span>'
             # 运行期若创过更低, 用运行期值和日期
@@ -210,8 +215,27 @@ th{{color:#7d8590;border-bottom:1px solid #30363d}} td.name{{text-align:left;col
 .btag.b80{{color:#ff4d6d;border:1px solid #ff4d6d}}
 .ong td{{background:#161b22}} .err{{color:#ff8a65}}
 .legend{{color:#7d8590;font-size:12px;margin-top:10px;line-height:1.8}}
+.tools{{margin:10px 0;display:flex;gap:10px;align-items:center}}
+.tools button,.arch{{background:#161b22;color:#8b949e;border:1px solid #30363d;
+    padding:3px 10px;border-radius:6px;cursor:pointer;font-size:11px;font-family:inherit}}
+.tools button:hover,.arch:hover{{color:#c9d1d9;border-color:#8b949e}}
+.tools span{{color:#6e7681;font-size:11px}}
 </style></head><body>
-<h1>《历史最大回撤》监控台 <span>更新于 {today} · 数据快照存于 data/history.json</span></h1>
+<h1>《历史最大回撤》监控台 <span>更新于 {today} · 监控状态存于 data/state.json</span></h1>
+<div class="tools">
+  <button onclick="openActions()">打开 Actions 运行页</button>
+  <span id="tip">点监控行的“归档”可复制周期 ID，再到 Actions → Run workflow 粘贴到 archive 输入框执行</span>
+</div>
+<script>
+function arch(btn, id){{
+  navigator.clipboard.writeText(id).then(function(){{
+    document.getElementById('tip').textContent = '已复制：' + id + '（去 Actions → daily → Run workflow → archive 粘贴运行）';
+  }});
+}}
+function openActions(){{
+  window.open('https://github.com/cjmme/index-monitor/actions/workflows/daily.yml','_blank');
+}}
+</script>
 <table><tr><th>指数</th><th>最高年</th><th>最大跌幅</th><th>最高日期</th><th>最高</th><th>最低日期</th><th>最低</th><th>持续天数</th><th>70位</th><th>80位</th><th>今日点位</th><th>指数代码</th><th>来源</th></tr>
 {chr(10).join(trs)}
 </table>
@@ -226,7 +250,7 @@ th{{color:#7d8590;border-bottom:1px solid #30363d}} td.name{{text-align:left;col
 <span style="color:#ff4d6d">80%</span>｜🟠橙底 = 今日收盘创监控以来新低<br>
 <b>说明</b>：历史周期（非蓝底行）仅展示、不推送提醒；仅监控项跌破档位时才触发微信推送。
 今日点位抓取失败时沿用最近一次有效收盘，并在其后标注 <span class="stale">（日期收盘）</span>。
-数据快照存于 <b>data/history.json</b>，每日不丢。
+最近一次有效收盘与运行期最低存于 <b>data/state.json</b>，每日覆盖更新、不会增长。
 </p></body></html>"""
 
 
