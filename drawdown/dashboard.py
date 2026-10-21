@@ -222,7 +222,6 @@ th{{color:#7d8590;border-bottom:1px solid #30363d}} td.name{{text-align:left;col
 .mtag.archbtn:hover{{color:#f0883e;border-color:#f0883e}}
 .mtag.archbtn:hover .m1{{display:none}}
 .mtag.archbtn:hover .m2{{display:inline}}
-@media (hover:none){{.mtag .m2{{display:inline}} .mtag .m2:before{{content:" / "}}}}
 .btag{{font-size:11px;border-radius:3px;padding:0 4px;margin-left:4px}}
 .btag.b50{{color:#d29922;border:1px solid #d29922}}
 .btag.b60{{color:#f0883e;border:1px solid #f0883e}}
@@ -236,7 +235,7 @@ th{{color:#7d8590;border-bottom:1px solid #30363d}} td.name{{text-align:left;col
 .tools button:hover,.arch:hover{{color:#c9d1d9;border-color:#8b949e}}
 .tools span{{color:#6e7681;font-size:11px}}
 </style></head><body>
-<h1>《历史最大回撤》监控台 <span>更新于 {today} · 监控状态存于 data/state.json</span></h1>
+<h1>《历史最大回撤》监控台 <span>更新于 {today}</span></h1>
 <div class="tools">
   <button onclick="openActions()">打开 Actions 运行页</button>
   <span id="tip">鼠标移到监控行的“监控”标签上会变成“归档”，点击即复制周期 ID，再到 Actions → Run workflow 粘贴到 archive 输入框执行</span>
@@ -259,13 +258,10 @@ function openActions(){{
 最大跌幅 = 最低/最高-1；持续天数 = 最高日期到最低日期的自然日天数（进行中按至今日计）；
 70位 = 最高×30%，80位 = 最高×20%（代表再跌到该点位即为跌去 70%/80%）；
 今日点位 = 最近一次收盘价（每日收盘后更新）。<br>
-<b>颜色</b>：🔴最高列 ／ 🟢最低列 ／ 蓝底行 = <b>监控项</b>（顶点默认取今年最高点；中证红利、证券公司以 2024 年高点为顶点，见“最高日期”列）｜
-监控行左边框与徽标按当前回撤档位：<span style="color:#d29922">50%</span> /
+<b>颜色</b>： 监控行左边框与徽标按当前回撤档位：<span style="color:#d29922">50%</span> /
 <span style="color:#f0883e">60%</span> / <span style="color:#f85149">70%</span> /
-<span style="color:#ff4d6d">80%</span>｜🟠橙底 = 今日收盘创监控以来新低<br>
-<b>说明</b>：历史周期（非蓝底行）仅展示、不推送提醒；仅监控项跌破档位时才触发微信推送。
-今日点位抓取失败时沿用最近一次有效收盘，并在其后标注 <span class="stale">（日期收盘）</span>。
-最近一次有效收盘与运行期最低存于 <b>data/state.json</b>，每日覆盖更新、不会增长。
+<span style="color:#ff4d6d">80%</span>｜橙底 = 今日收盘创监控以来新低<br>
+<b>说明</b>：今日点位抓取失败时沿用最近一次有效收盘，并在其后标注 <span class="stale">（日期收盘）</span>。
 </p></body></html>"""
 
 
