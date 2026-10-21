@@ -422,8 +422,11 @@ def monitor_highs(episodes, state, today=None, rebuild=False,
         if not since:
             continue
         c = cache.get(code) if not rebuild else None
+        if c and c.get("since") != since:
+            c = None      # 监控起点变了(收录/归档了周期), 旧缓存作废, 需按新起点全量重扫
         # 增量区间: 有缓存就从上次检查日抓, 否则从监控起点全量抓
         fetch_from = c["last_checked"] if (c and c.get("last_checked")) else since
+
         if time.time() > deadline and c:
             out[code] = c
             continue
