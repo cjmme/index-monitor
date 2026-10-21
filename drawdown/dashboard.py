@@ -175,8 +175,9 @@ def build_dashboard_html(rows, thresholds, new_low, today):
         if is_mon:
             row_cls = (f' class="mon b{band}"' if not row_cls
                        else f' class="mon b{band} newlow"')
-            tag += ' <span class="mtag">监控</span>'
-            tag += (f' <button class="arch" onclick="arch(this,\'' + k.replace("'", "") + '\')">归档</button>')
+            tag += (f' <span class="mtag archbtn" title="点击复制周期ID，再到 Actions 归档：{k}"'
+                    f' onclick="arch(this,\'{k}\')">'
+                    f'<b class="m1">监控</b><b class="m2">归档</b></span>')
             if band:
                 tag += f' <span class="btag b{band}">跌破{band}%</span>'
             # 运行期若创过更低, 用运行期值和日期
@@ -216,6 +217,11 @@ th{{color:#7d8590;border-bottom:1px solid #30363d}} td.name{{text-align:left;col
 .mon.b80 td{{background:#3d1226;border-left-color:#ff4d6d}}
 .mon.b0 td{{background:#0d2b45;border-left-color:#1f6feb}}
 .mtag{{color:#58a6ff;font-size:11px;border:1px solid #1f6feb;border-radius:3px;padding:0 4px;margin-left:4px}}
+.mtag.archbtn{{cursor:pointer}}
+.mtag .m2{{display:none}}
+.mtag.archbtn:hover{{color:#f0883e;border-color:#f0883e}}
+.mtag.archbtn:hover .m1{{display:none}}
+.mtag.archbtn:hover .m2{{display:inline}}
 .btag{{font-size:11px;border-radius:3px;padding:0 4px;margin-left:4px}}
 .btag.b50{{color:#d29922;border:1px solid #d29922}}
 .btag.b60{{color:#f0883e;border:1px solid #f0883e}}
@@ -232,7 +238,7 @@ th{{color:#7d8590;border-bottom:1px solid #30363d}} td.name{{text-align:left;col
 <h1>《历史最大回撤》监控台 <span>更新于 {today} · 监控状态存于 data/state.json</span></h1>
 <div class="tools">
   <button onclick="openActions()">打开 Actions 运行页</button>
-  <span id="tip">点监控行的“归档”可复制周期 ID，再到 Actions → Run workflow 粘贴到 archive 输入框执行</span>
+  <span id="tip">鼠标移到监控行的“监控”标签上会变成“归档”，点击即复制周期 ID，再到 Actions → Run workflow 粘贴到 archive 输入框执行</span>
 </div>
 <script>
 function arch(btn, id){{
