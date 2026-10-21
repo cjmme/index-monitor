@@ -82,6 +82,24 @@ def _spark(closes, w=110, h=26):
             f'fill="none" stroke="#58a6ff" stroke-width="1.5"/></svg>')
 
 
+def _n(x):
+    """数值格式化：统一保留 2 位小数（整数位不补多余的 0）。"""
+    if x is None:
+        return "—"
+    return f"{round(float(x), 2):,.2f}".rstrip("0").rstrip(".") if abs(float(x)) < 1e12 else "—"
+
+
+def _mon_band(close, peak):
+    """监控行当前回撤所处档位：返回 0/50/60/70/80（未跌破50%返回0）。"""
+    if not close or not peak or close >= peak:
+        return 0
+    dd = (1 - close / peak) * 100
+    for t in (80, 70, 60, 50):
+        if dd >= t:
+            return t
+    return 0
+
+
 def build_dashboard_html(rows, thresholds, new_low, today):
     hist_all = load_hist()
     runtime_lows = _runtime_lows()
@@ -141,9 +159,13 @@ def build_dashboard_html(rows, thresholds, new_low, today):
             row_cls, tag = ' class="newlow"', ' <span class="tag">🟠新低</span>'
         spark = _spark(hist_all.get(k, {}).get("closes", []))
         is_mon = bool(ep.get("monitor"))
+        band = _mon_band(r["close"], peak)
         if is_mon:
-            row_cls = ' class="mon"' if not row_cls else ' class="mon newlow"'
+            row_cls = (f' class="mon b{band}"' if not row_cls
+                       else f' class="mon b{band} newlow"')
             tag += ' <span class="mtag">监控</span>'
+            if band:
+                tag += f' <span class="btag b{band}">跌破{band}%</span>'
             # 运行期若创过更低, 用运行期值和日期
             rl = runtime_lows.get(k)
             if rl and _lv(rl) < low:
@@ -152,15 +174,15 @@ def build_dashboard_html(rows, thresholds, new_low, today):
             peak_s, low_s, close_s = f"{round(peak)}", f"{round(low)}", f"{round(r['close'])}"
             lv1, lv2 = f"{round(peak*0.3)}", f"{round(peak*0.2)}"
         else:
-            peak_s, low_s, close_s = f"{peak:g}", f"{low:g}", f"{r['close']:g}"
-            lv1, lv2 = f"{peak*0.3:g}", f"{peak*0.2:g}"
+            peak_s, low_s, close_s = _n(peak), _n(low), _n(r["close"])
+            lv1, lv2 = f"{round(peak*0.3)}", f"{round(peak*0.2)}"   # 70/80位同样取整
         trs.append(
             f'<tr{row_cls}><td class="name">{ep["idx"]}{tag}</td><td>{ep.get("yr","")}</td>'
-            f'<td class="dd">{max_dd:.0f}%</td><td>{ep["peak_date"]}</td><td>{peak_s}</td>'
-            f'<td>{low_date}</td><td>{low_s}</td><td>{days}</td>'
+            f'<td class="dd">{max_dd:.0f}%</td><td>{ep["peak_date"]}</td><td class="peak">{peak_s}</td>'
+            f'<td>{low_date}</td><td class="lowc">{low_s}</td><td>{days}</td>'
             f'<td class="lv">{lv1}</td><td class="lv">{lv2}</td>'
             f'<td class="cur">{close_s}'
-            + (f'<span class="stale">{stale_date[5:]}</span>' if stale else '')
+            + (f'<span class="stale">（{stale_date}收盘）</span>' if stale else '')
             + '</td>'
             f'<td class="code">{ep["code"]}</td><td>{SRC_CN.get(ep.get("src"),"—")}</td></tr>')
     return f"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
@@ -170,9 +192,22 @@ h1{{font-size:19px;color:#eee}} h1 span{{color:#8b949e;font-size:13px}}
 table{{border-collapse:collapse;font-size:12.5px;width:100%}}
 th,td{{padding:4px 9px;border-bottom:1px solid #1c2128;text-align:center;white-space:nowrap}}
 th{{color:#7d8590;border-bottom:1px solid #30363d}} td.name{{text-align:left;color:#e6edf3;font-weight:bold}}
-.dd{{color:#3fb950;font-weight:bold}} .lv{{color:#79c0ff}} .cur{{color:#e3b341;font-weight:bold}} .code{{color:#8b949e}} .stale{{color:#f0883e;font-size:10px}}
+.dd{{color:#3fb950;font-weight:bold}} .lv{{color:#79c0ff}} .cur{{color:#e3b341;font-weight:bold}}
+.peak{{color:#f85149;font-weight:bold}} .lowc{{color:#3fb950;font-weight:bold}}
+.code{{color:#8b949e}} .stale{{color:#f0883e;font-size:10px;margin-left:6px;font-weight:normal}}
 .newlow{{background:#2a1d05}} .tag{{color:#f0883e;font-size:11px}}
-.mon td{{background:#0d2b45;border-left:2px solid #1f6feb}} .mtag{{color:#58a6ff;font-size:11px;border:1px solid #1f6feb;border-radius:3px;padding:0 4px;margin-left:4px}}
+.mon td{{background:#0d2b45;border-left:3px solid #1f6feb}}
+.mon.b50 td{{background:#2d2410;border-left-color:#d29922}}
+.mon.b60 td{{background:#33230f;border-left-color:#f0883e}}
+.mon.b70 td{{background:#3a1a17;border-left-color:#f85149}}
+.mon.b80 td{{background:#3d1226;border-left-color:#ff4d6d}}
+.mon.b0 td{{background:#0d2b45;border-left-color:#1f6feb}}
+.mtag{{color:#58a6ff;font-size:11px;border:1px solid #1f6feb;border-radius:3px;padding:0 4px;margin-left:4px}}
+.btag{{font-size:11px;border-radius:3px;padding:0 4px;margin-left:4px}}
+.btag.b50{{color:#d29922;border:1px solid #d29922}}
+.btag.b60{{color:#f0883e;border:1px solid #f0883e}}
+.btag.b70{{color:#f85149;border:1px solid #f85149}}
+.btag.b80{{color:#ff4d6d;border:1px solid #ff4d6d}}
 .ong td{{background:#161b22}} .err{{color:#ff8a65}}
 .legend{{color:#7d8590;font-size:12px;margin-top:10px;line-height:1.8}}
 </style></head><body>
@@ -181,8 +216,17 @@ th{{color:#7d8590;border-bottom:1px solid #30363d}} td.name{{text-align:left;col
 {chr(10).join(trs)}
 </table>
 <p class="legend">
-🔵 蓝底行 = <b>今年最高点监控项</b>（跌破50/60/70/80%时推微信，历史周期仅展示不提醒）｜ 🟠橙底 = 今日收盘创监控以来新低<br>
-70位/80位 = 顶点×30%/×20% ｜ 今日点位 = 每日收盘自动更新（快照存 data/history.json）｜ 运行 <b>monitor.py</b> 触发档位时微信提醒
+<b>列口径</b>：最高 = 该轮顶点的盘中最高点位；最低 = 顶点之后的盘中最低点位；
+最大跌幅 = 最低/最高-1；持续天数 = 最高日期到最低日期的自然日天数（进行中按至今日计）；
+70位 = 最高×30%，80位 = 最高×20%（代表再跌到该点位即为跌去 70%/80%）；
+今日点位 = 最近一次收盘价（每日收盘后更新）。<br>
+<b>颜色</b>：🔴最高列 ／ 🟢最低列 ／ 🔵蓝底行 = <b>监控项</b>（顶点为今年最高点；中证红利、证券公司以 2024 年高点为顶点，已单独标注）｜
+监控行左边框与徽标按当前回撤档位：<span style="color:#d29922">50%</span> /
+<span style="color:#f0883e">60%</span> / <span style="color:#f85149">70%</span> /
+<span style="color:#ff4d6d">80%</span>｜🟠橙底 = 今日收盘创监控以来新低<br>
+<b>说明</b>：历史周期（非蓝底行）仅展示、不推送提醒；仅监控项跌破档位时才触发微信推送。
+今日点位抓取失败时沿用最近一次有效收盘，并在其后标注 <span class="stale">（日期收盘）</span>。
+数据快照存于 <b>data/history.json</b>，每日不丢。
 </p></body></html>"""
 
 
