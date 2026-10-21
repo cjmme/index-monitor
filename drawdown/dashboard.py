@@ -17,6 +17,14 @@ SRC_CN = {"tencent": "腾讯", "csindex": "中证官网", "sina_hk": "新浪",
           "nikkei": "日经官网", "yahoo": "Yahoo", "ytd": "—"}
 
 
+def _lv(x):
+    return x["v"] if isinstance(x, dict) else x
+
+
+def _dt(x):
+    return x.get("d") if isinstance(x, dict) else None
+
+
 def _load_state():
 
     f = BASE / "data" / "state.json"
