@@ -139,5 +139,6 @@ jobs:
                   title = (f'指数警报:{m.group(1)}跌破档位' if m else '指数警报')[:32]
           if sw:
               parts.append('## 📈 六值指数\n\n' + sw)
-          notify.send(title=title, content='\n\n---\n\n'.join(parts), msg_type='markdown')
+          ret = notify.send(title=title, content='\n\n---\n\n'.join(parts), msg_type='markdown')
+          print('[推送返回]', ret)
           PY

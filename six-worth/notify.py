@@ -79,7 +79,8 @@ def _post_json(url, payload):
 
 
 def send_serverchan(key, title, content):
-    """Server酱：优先旧版 sc.ftqq.com/{key}.send（GET），失败回退新版 sctapi。"""
+    """Server酱：优先旧版 sc.ftqq.com/{key}.send（GET），失败回退新版 sctapi。
+    两版均校验响应 code：非 0 一律抛异常，避免「HTTP 200 但被拒」的静默失败。"""
     old_url = (
         f"https://sc.ftqq.com/{urllib.parse.quote(key)}.send"
         f"?text={urllib.parse.quote(title)}&desp={urllib.parse.quote(content)}"
@@ -98,7 +99,17 @@ def send_serverchan(key, title, content):
         f"&desp={urllib.parse.quote(content)}"
     )
     with urllib.request.urlopen(new_url, timeout=15) as r:
-        return r.read().decode("utf-8", "ignore")
+        body = r.read().decode("utf-8", "ignore")
+    try:
+        data = json.loads(body)
+    except Exception:
+        raise RuntimeError(f"Server酱返回非JSON(可能被风控或Key无效): {body[:300]}")
+    if data.get("code") != 0:
+        raise RuntimeError(
+            "Server酱推送被拒: code=%s message=%s 完整回包=%s"
+            % (data.get("code"), data.get("message"),
+               json.dumps(data, ensure_ascii=False)[:400]))
+    return body
 
 
 def send_pushplus(token, title, content, msg_type):
