@@ -67,11 +67,11 @@ def update_snapshot(rows, state, mon=None):
 
         info = (mon or {}).get(ep["code"])
 
-        if not info or info.get("low_date") != today:
+        today_low = info.get("today_low") if info else None
 
-            continue                      # 今天没有更低的盘中价
+        if today_low is None:
 
-        today_low = info["low"]
+            continue                      # 无今日盘中价(未开盘/抓取失败), 无法判定创新低
 
         prev = run_low.get(k)
 
