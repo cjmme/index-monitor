@@ -688,7 +688,8 @@
    "low": 15.4,
    "days": 614,
    "ongoing": false,
-   "role": "history"
+   "role": "history",
+   "dec": true
   },
   {
    "idx": "台湾加权",
@@ -831,7 +832,8 @@
    "low": 4.4,
    "days": 989,
    "ongoing": false,
-   "role": "history"
+   "role": "history",
+   "dec": true
   },
   {
    "idx": "标普500",

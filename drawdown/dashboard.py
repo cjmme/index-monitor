@@ -201,11 +201,11 @@ def build_dashboard_html(rows, thresholds, new_low, today):
                 tag += f' <span class="btag b{band}">跌破{band}%</span>'
             # 其他品种四舍五入取整; dec 品种(商品/外汇)保留原始小数
             peak_s, low_s, close_s = _pt(peak), _pt(low), _pt(r["close"])
-            lv1, lv2 = f"{round(peak*0.3)}", f"{round(peak*0.2)}"
+            lv1, lv2 = (_pt(peak * 0.3), _pt(peak * 0.2)) if dec else (f"{round(peak*0.3)}", f"{round(peak*0.2)}")
         else:
             peak_s, low_s = _pt(peak, True), _pt(low, True)
             close_s = _pt(r["close"], True)
-            lv1, lv2 = f"{round(peak*0.3)}", f"{round(peak*0.2)}"   # 70/80位同样取整
+            lv1, lv2 = (_pt(peak * 0.3), _pt(peak * 0.2)) if dec else (f"{round(peak*0.3)}", f"{round(peak*0.2)}")
         trs.append(
             f'<tr{row_cls}><td class="name">{ep["idx"]}{tag}</td><td>{ep.get("yr","")}</td>'
             f'<td class="dd">{max_dd:.0f}%</td><td>{ep["peak_date"]}</td><td class="peak">{peak_s}</td>'
