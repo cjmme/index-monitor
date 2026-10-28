@@ -1,6 +1,6 @@
 name: daily
 
-# 每日盘后流程（北京时间 18:10，交易日）：
+# 每日盘后流程（北京时间 18:17，交易日）：
 #   STEP1  six-worth/ 生成器（SCT_DRY_RUN=1，只产出消息不推送）
 #   STEP2  drawdown/ 回撤监控（--out-file 只产出消息）
 #   STEP3  数据快照 commit 回本仓库（six-worth/data + drawdown/data）
@@ -9,7 +9,7 @@ name: daily
 
 on:
   schedule:
-    - cron: '10 10 * * 1-5'       # UTC 10:10 = 北京 18:10，周一~周五
+    - cron: '17 10 * * 1-5'       # UTC 10:17 = 北京 18:17，周一~周五（避开整点拥挤，减轻排队延迟）
   workflow_dispatch:
     inputs:
       force:
