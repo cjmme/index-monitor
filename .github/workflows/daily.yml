@@ -3,7 +3,8 @@ name: daily
 # 每日盘后流程（北京时间 18:17，交易日）：
 #   STEP1  six-worth/ 生成器（SCT_DRY_RUN=1，只产出消息不推送）
 #   STEP2  drawdown/ 回撤监控（--out-file 只产出消息）
-#   STEP3  数据快照 commit 回本仓库（six-worth/data + drawdown/data）
+#   STEP2B trades/ 买卖点图表（增量抓取行情, 生成浅色图表页）
+#   STEP3  数据快照 commit 回本仓库（six-worth/data + drawdown/data + trades/data）
 #   STEP4  build_combined.py 合成单页，发布到 index-monitor-pages
 #   STEP5  两块消息合并为一次 Server酱 微信推送
 
@@ -75,13 +76,17 @@ jobs:
           fi
           python3 drawdown/monitor.py --out-file /tmp/dd_msg.md
 
+      # ---- STEP2B: 买卖点图表（增量抓行情，生成 trades/dashboard.html）----
+      - name: STEP2B 生成买卖点图表
+        run: python3 trades/build.py
+
       # ---- STEP3: 数据快照 commit 回本仓库 ----
       - name: STEP3 提交数据快照
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           # 只提交实际存在的数据目录（六值模块暂无 data/ 时跳过，避免 pathspec 报错）
-          for d in six-worth/data drawdown/data; do
+          for d in six-worth/data drawdown/data trades/data; do
             [ -d "$d" ] && git add "$d"
           done
           if git diff --cached --quiet; then
@@ -102,7 +107,7 @@ jobs:
           ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null
           export GIT_SSH_COMMAND="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no"
           git clone --depth 1 "git@github.com:${PAGES_REPO}.git" pages_repo
-          python3 build_combined.py six-worth/index.html drawdown/dashboard.html pages_repo/
+          python3 build_combined.py pages_repo/ six-worth/index.html drawdown/dashboard.html trades/dashboard.html
           rm -f pages_repo/page-a.html pages_repo/page-b.html   # 清理早期命名的残留
           cd pages_repo
           git config user.name "chart-bot"

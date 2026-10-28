@@ -31,7 +31,7 @@ from dashboard import update_snapshot, build_dashboard_html, build_digest_md  # 
 
 BASE = Path(__file__).parent
 CONFIG = json.loads((BASE / "config.json").read_text(encoding="utf-8"))
-EPISODES_FILE = BASE / "episodes.json"
+EPISODES_FILE = BASE.parent / "common" / "episodes.json"   # 周期数据已上移到 common/ (与 trades 模块共用)
 EPISODES = json.loads(EPISODES_FILE.read_text(encoding="utf-8"))["episodes"]
 STATE_FILE = BASE / "data" / "state.json"
 REPORTS = BASE / "reports"

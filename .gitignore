@@ -8,6 +8,7 @@ __pycache__/
 # 运行产物
 drawdown/dashboard.html
 drawdown/reports/
+trades/dashboard.html
 six-worth/out/
 msg.md
 

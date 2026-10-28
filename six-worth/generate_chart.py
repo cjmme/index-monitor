@@ -408,8 +408,8 @@ window.addEventListener('resize', function () { chart.resize(); });
 """
 
 
-VENDOR_JS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                         "vendor", "echarts.min.js")
+VENDOR_JS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                         "common", "vendor", "echarts.min.js")   # 已上移到 common/ (与 trades 模块共用)
 CDN_FALLBACK = (
     '<script src="https://cdn.staticfile.org/echarts/5.5.0/echarts.min.js"></script>'
     '<script>if (typeof echarts === "undefined") {'
