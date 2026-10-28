@@ -177,6 +177,20 @@ def build_dashboard_html(rows, thresholds, new_low, today):
         if new_low.get(k):
             row_cls, tag = ' class="newlow"', ' <span class="tag">新低</span>'
         band = _mon_band(low, peak)
+        # dec=True(商品/外汇等小点位品种): 保留原始小数; 其余品种四舍五入取整
+        dec = bool(ep.get("dec"))
+
+        def _pt(v, comma=False):
+            """点位格式化: dec 品种保留原小数(整数值原样), 其他品种四舍五入取整。"""
+            if v is None:
+                return "—"
+            if dec:
+                if isinstance(v, int):
+                    return str(v)
+                s = f"{round(float(v), 6):.6f}".rstrip("0")
+                return s + "0" if s.endswith(".") else s
+            n = round(v)
+            return f"{n:,}" if comma else str(n)
         if is_mon:
             row_cls = (f' class="mon b{band}"' if not row_cls
                        else f' class="mon b{band} newlow"')
@@ -185,11 +199,12 @@ def build_dashboard_html(rows, thresholds, new_low, today):
                     f'<b class="m1">监控</b><b class="m2">归档</b></span>')
             if band:
                 tag += f' <span class="btag b{band}">跌破{band}%</span>'
-            # [监控数据四舍五入保留整数位]
-            peak_s, low_s, close_s = f"{round(peak)}", f"{round(low)}", f"{round(r['close'])}"
+            # 其他品种四舍五入取整; dec 品种(商品/外汇)保留原始小数
+            peak_s, low_s, close_s = _pt(peak), _pt(low), _pt(r["close"])
             lv1, lv2 = f"{round(peak*0.3)}", f"{round(peak*0.2)}"
         else:
-            peak_s, low_s, close_s = _n(peak), _n(low), _n(r["close"])
+            peak_s, low_s = _pt(peak, True), _pt(low, True)
+            close_s = _pt(r["close"], True)
             lv1, lv2 = f"{round(peak*0.3)}", f"{round(peak*0.2)}"   # 70/80位同样取整
         trs.append(
             f'<tr{row_cls}><td class="name">{ep["idx"]}{tag}</td><td>{ep.get("yr","")}</td>'

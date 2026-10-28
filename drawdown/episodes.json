@@ -883,7 +883,8 @@
    "low": 16.0,
    "days": 4301,
    "ongoing": false,
-   "role": "history"
+   "role": "history",
+   "dec": true
   },
   {
    "idx": "NYMEX原油",
@@ -896,7 +897,8 @@
    "low": 6.5,
    "days": 4301,
    "ongoing": false,
-   "role": "history"
+   "role": "history",
+   "dec": true
   },
   {
    "idx": "华宝油气",
@@ -909,7 +911,8 @@
    "low": 0.214,
    "days": 2149,
    "ongoing": false,
-   "role": "history"
+   "role": "history",
+   "dec": true
   },
   {
    "idx": "XOP",
@@ -922,7 +925,8 @@
    "low": 26.4,
    "days": 2340,
    "ongoing": false,
-   "role": "history"
+   "role": "history",
+   "dec": true
   },
   {
    "idx": "黄金",
@@ -935,7 +939,8 @@
    "low": 253,
    "days": 7120,
    "ongoing": false,
-   "role": "history"
+   "role": "history",
+   "dec": true
   },
   {
    "idx": "黄金",
@@ -948,7 +953,8 @@
    "low": 1047,
    "days": 1578,
    "ongoing": false,
-   "role": "history"
+   "role": "history",
+   "dec": true
   },
   {
    "idx": "白银",
@@ -961,7 +967,8 @@
    "low": 3.51,
    "days": 4770,
    "ongoing": false,
-   "role": "history"
+   "role": "history",
+   "dec": true
   },
   {
    "idx": "白银",
@@ -974,7 +981,8 @@
    "low": 11.64,
    "days": 3250,
    "ongoing": false,
-   "role": "history"
+   "role": "history",
+   "dec": true
   },
   {
    "idx": "美元/日元",
@@ -987,7 +995,8 @@
    "low": 75,
    "days": 10588,
    "ongoing": false,
-   "role": "history"
+   "role": "history",
+   "dec": true
   },
   {
    "idx": "100日元/RMB",
@@ -1000,7 +1009,8 @@
    "low": 4.1393,
    "days": 5424,
    "ongoing": false,
-   "role": "history"
+   "role": "history",
+   "dec": true
   }
  ]
 }
