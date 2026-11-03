@@ -363,22 +363,67 @@ def _iso(d):
     return f"{d[:4]}-{d[4:6]}-{d[6:]}" if len(d) == 8 and d.isdigit() else d
 
 
-def _after_high_low(rows, exclude_today=None):
-    """rows: [(date, high, low)] 升序。返回 (最高点, 最高日期, 其后的最低, 最低日期)。
-    口径与你原表一致: 顶点用盘中最高, 最低用其后(含当日)的盘中最低。
-    exclude_today: 排除当日未收盘K线, 避免把盘中瞬时低点当成最低点。"""
-    rows = [(_iso(r[0]), r[1], r[2]) for r in rows]
-    if exclude_today:
-        rows = [r for r in rows if r[0] < exclude_today]
+def _is_date(d):
+    """合法 YYYY-MM-DD（数据源偶发 2026--1-0- / 20261027 这类脏值）。"""
+    d = str(d or "")
+    return (len(d) == 10 and d[4] == "-" and d[7] == "-" and d[:4].isdigit()
+            and d[5:7].isdigit() and d[8:].isdigit())
+
+
+def _next_day(d):
+    """监控起点: 历史周期最晚低点的次日（低点当天属于上一轮周期）。"""
+    try:
+        return (dt_date.fromisoformat(str(d)[:10]) + datetime.timedelta(days=1)).isoformat()
+    except ValueError:
+        return str(d)[:10]
+
+
+def _norm(rows):
+    """统一成 [(YYYY-MM-DD, high, low)] 升序，过滤脏日期。"""
+    out = []
+    for r in rows:
+        d = _iso(r[0])
+        if _is_date(d):
+            out.append((d, float(r[1]), float(r[2])))
+    out.sort()
+    return out
+
+
+def scan_window(rows):
+    """全量扫描: 最高 = 区间内盘中最高(并列取最早); 最低 = 该最高日之后(含当日)的盘中最低。
+    天然保证 high_date <= low_date（回撤口径要求高点日期必旧于低点日期）。"""
+    rows = _norm(rows)
     if not rows:
         return None
-    best_i = max(range(len(rows)), key=lambda i: rows[i][1])
-    peak, peak_date = rows[best_i][1], rows[best_i][0]
-    low, low_date = rows[best_i][2], rows[best_i][0]
-    for d, h, l in rows[best_i:]:
-        if l < low:
-            low, low_date = l, d
-    return peak, peak_date, low, low_date
+    i = max(range(len(rows)), key=lambda k: (rows[k][1], -k))   # 并列取最早
+    peak, peak_date = rows[i][1], rows[i][0]
+    tail = rows[i:]
+    j = min(range(len(tail)), key=lambda k: (tail[k][2], k))    # 并列取最早
+    return peak, peak_date, tail[j][2], tail[j][0]
+
+
+def _low_after(rows, high_date, cur_low=None, cur_low_date=None):
+    """取 high_date 之后(含当日)的最低, 并与 (cur_low, cur_low_date) 取更小者。
+    元组比较: 先比点位, 点位相同取日期更早的那天。"""
+    cand = [r for r in rows if r[0] >= high_date]
+    if not cand:
+        return cur_low, cur_low_date
+    lr = min(cand, key=lambda r: (r[2], r[0]))
+    if cur_low is None or (lr[2], lr[0]) < (cur_low, cur_low_date):
+        return lr[2], lr[0]
+    return cur_low, cur_low_date
+
+
+def fetch_window(code, start, end):
+    """按源链取 [start, end] 全量日线, 返回 (rows, src); 全部失败返回 (None, "")。"""
+    for sname in src_chain(code):
+        sym = SYMBOL.get(sname, lambda c: None)(code)
+        if sym is None:
+            continue
+        rows = _kline_for(sname, sym, start, end)
+        if rows:
+            return _norm(rows), sname
+    return None, ""
 
 
 def _csindex_ytd(code, start, end):
@@ -439,8 +484,8 @@ def _tencent_ytd(code, start, end):
     try:
         sym = TENCENT_KLINE_MAP.get(code, code.replace("rt_hk", "hk"))
         r = requests.get(TENCENT_KLINE_HOST,
-                         params={"param": f"{sym},day,{start},{end},320,qfq"},
-                         headers={**UA, "Referer": "https://gu.qq.com/"}, timeout=15)
+                         params={"param": f"{sym},day,{start},{end},10000,qfq"},
+                         headers={**UA, "Referer": "https://gu.qq.com/"}, timeout=25)
         d = r.json().get("data", {}).get(sym, {})
         rows = d.get("qfqday") or d.get("day") or []
         if rows:
@@ -556,70 +601,26 @@ def _kline_for(sname, sym, start, end):
     return None
 
 
-def monitor_window(code, start, end, today=None):
-    """取 [start, end] 区间数据。返回 (hit, src, today_low)
-    hit = (最高, 最高日期, 其后最低, 最低日期);
-    today_low = 今日那根K线的盘中最低(若已收盘则是确定的值), 用于"今日创新低"判定。
-    源链取自 common/sources.json: 按序尝试, 第一个取到数据的即采用;
-    不支持该代码的源由 SYMBOL 适配器判定为 None, 直接跳过(不发无效请求)。"""
-    today = today or end
-    intraday = _is_intraday(today, code)      # 只有盘中运行才排除今日未收盘K线
-    for sname in src_chain(code):
-        sym = SYMBOL.get(sname, lambda c: None)(code)
-        if sym is None:
-            continue
-        rows = _kline_for(sname, sym, start, end)
-        if rows:
-            return _pack(rows, end, today, intraday), sname, _today_low(rows, today)
-    return None, "", None
-
-
-def _today_low(rows, today):
-    vals = [l for d, h, l in rows if _iso(d) == today]
-    return min(vals) if vals else None
-
-
-def _market_close_hour(code):
-    """该市场在北京时间几点收盘(收盘后今日这根K线才算完整)。"""
-    if code.startswith("hk"):                             # 港股 16:00
-        return 16
-    if code.startswith("us") or code.startswith("^"):     # 美股/欧洲: 北京白天跑时
-        return 0                                          # 其"今日"K线是昨夜已收盘的
-    return 15                                             # A股 / 日经 15:00
-
-
-def _is_intraday(today, code, now=None):
-    """今日K线是否可能尚未收盘。只有盘中运行才需要排除它。"""
-    now = now or datetime.datetime.now()
-    if now.date().isoformat() != today:
-        return False          # 跨零点运行: 数据里根本没有"今日"这根, 排除无意义
-    return now.hour < _market_close_hour(code)
-
-
-def _pack(rows, end, today, intraday=False):
-    """算区间最高及其后的最低。
-    intraday=True(盘中未收盘): 排除今日那根未收盘K线, 避免盘中瞬时低点被写成历史最低;
-    intraday=False(收盘后运行): 今日K线已完整, 正常参与计算。"""
-    rows = [(_iso(r[0]), r[1], r[2]) for r in rows]   # 二次保险: 中证原为 20261027
-    use = [r for r in rows if r[0] < today] if intraday else rows
-    if not use:
-        print(f"  ⚠️ _pack: 过滤后为空(共 {len(rows)} 行, intraday={intraday}), 回退用全量")
-        use = rows
-    return _after_high_low(use)
-
-
 def monitor_highs(episodes, state, today=None, rebuild=False,
-                  starts=None, deadline_sec=150):
+                  starts=None, fixed_peaks=None, deadline_sec=900):
     """每个指数(按代码去重)的监控顶点及其后的最低点。
 
-    - 监控起点 starts[code] 由调用方给出 = 该指数所有历史周期中最晚的 low_date
-    - 结果缓存在 state["monitor"][code]: peak/peak_date/low/low_date/last_checked
-      非 rebuild 时只抓 [last_checked, today] 的增量, 与缓存合并
-    - 峰值只升不降、低点只降不升, 跨年不重置(没有年份概念)
-    返回 {code: {"idx","high","high_date","low","low_date","since","src"}}
+    口径（唯一真相）:
+      - 监控起点 starts[code] = 该指数历史周期中最晚 low_date 的次日
+      - 最高 = 监控期内盘中最高; 最低 = 该最高日之后(含当日)的盘中最低
+        → 保证 high_date <= low_date（回撤口径: 高点日期必旧于低点日期）
+      - fixed_peaks[code] = (peak, peak_date): 该指数没有历史周期, 顶点由 episodes.json
+        固定(如中证旅游 2015 高点), 不参与"创新高"判定, 只刷新其后最低
+      - 增量: 只抓 [as_of, today]（as_of = 上次数据的实际截止日, 含当天重叠）;
+        顶点不变时取"窗口内 high_date 之后的全局最低"与缓存取更小;
+        窗口内出现更高点则更新顶点, 并把最低重置为新顶点之后的最低
+      - 缓存只用于"本次抓取失败时兜底展示", 不参与计算
+      - 新低判定交给调用方: low_date == as_of（最新数据日就是最低日）
+    返回 {code: {"idx","high","high_date","low","low_date","since","as_of","src","ok"}}
     """
     today = today or dt_date.today().isoformat()
     starts = starts or {}
+    fixed_peaks = fixed_peaks or {}
     deadline = time.time() + deadline_sec
     cache = state.setdefault("monitor", {})
     out, seen = {}, set()
@@ -628,35 +629,72 @@ def monitor_highs(episodes, state, today=None, rebuild=False,
         if code in seen:
             continue
         seen.add(code)
-        since = starts.get(code)
+        fp = fixed_peaks.get(code)
+        since = starts.get(code) or (fp[1] if fp else None)
         if not since:
             continue
-        c = cache.get(code) if not rebuild else None
+        c = None if rebuild else cache.get(code)
         if c and c.get("since") != since:
-            c = None      # 监控起点变了(收录/归档了周期), 旧缓存作废, 需按新起点全量重扫
-        # 增量区间: 有缓存就从上次检查日抓, 否则从监控起点全量抓
-        fetch_from = c["last_checked"] if (c and c.get("last_checked")) else since
+            c = None      # 监控起点变了(收录/归档周期), 旧缓存作废, 按新起点全量重扫
+        full = c is None
+        # 增量起点 = 上次数据截止日(含当天, 重叠一天无副作用); 越界则退回全量
+        fetch_from = since if full else (c.get("as_of") or since)
+        if fetch_from > today:
+            fetch_from = since
 
-        if time.time() > deadline and c:
+        if not full and time.time() > deadline:
             out[code] = c
             continue
-        hit, src, tlow = monitor_window(code, fetch_from, today, today=today)
-        if hit is None:
-            if c:                       # 抓取失败: 沿用缓存并保留原 last_checked
+        rows, src = fetch_window(code, fetch_from, today)
+        if not rows:
+            if c:                       # 抓取失败: 沿用缓存, 不推进 as_of
+                c["ok"] = False
                 out[code] = c
             continue
-        wh, whd, wl, wld = hit
-        if c and not rebuild:
-            if wh > c["high"]:          # 创新高: 顶点更新, 低点只算新高之后
-                peak, peak_date, low, low_date = wh, whd, wl, wld
-            else:                       # 顶点未变: 低点取更低者
-                peak, peak_date = c["high"], c["high_date"]
-                low, low_date = (wl, wld) if wl < c["low"] else (c["low"], c["low_date"])
-        else:
-            peak, peak_date, low, low_date = wh, whd, wl, wld
-        rec = {"idx": ep["idx"], "high": peak, "high_date": peak_date,
+        as_of = min(rows[-1][0], today)     # 防越界: 数据源给出未来日期时截断
+
+        if fp:                              # 顶点由文件固定, 只刷新其后最低
+            high, high_date = float(fp[0]), fp[1]
+            low, low_date = _low_after(rows, high_date,
+                                       None if full else c["low"],
+                                       None if full else c["low_date"])
+        elif full:                          # 无缓存: 全量扫描
+            hit = scan_window(rows)
+            if hit is None:
+                continue
+            high, high_date, low, low_date = hit
+        else:                               # 增量
+            wh_row = max(rows, key=lambda r: r[1])      # rows 已升序, 并列取最早
+            wh, whd = wh_row[1], wh_row[0]
+            if wh > c["high"]:              # 创新高: 顶点更新, 最低重置为新顶点之后
+                high, high_date = wh, whd
+                low, low_date = _low_after(rows, whd)
+            else:                           # 顶点不变: 取窗口内 high_date 之后的最低
+                high, high_date = c["high"], c["high_date"]
+                low, low_date = _low_after(rows, high_date, c["low"], c["low_date"])
+
+        if low is None or high is None:
+            if c:
+                out[code] = c
+            continue
+        # 校验: 日期合法且 since <= high_date <= low_date <= as_of, 数值合理
+        if not (_is_date(high_date) and _is_date(low_date)
+                and since <= high_date <= low_date <= as_of and low <= high):
+            print(f"  ⚠️ {ep['idx']}: 扫描结果异常"
+                  f"(since={since} high={high}@{high_date} low={low}@{low_date} as_of={as_of}), 沿用缓存")
+            if c:
+                out[code] = c
+            continue
+        # 跳变保护: 数据源返回离谱值时沿用缓存(低点只降不升, 脏数据会被永久记住)
+        if c and not full and not fp:
+            if low < c["low"] * 0.5 or high > c["high"] * 1.5:
+                print(f"  ⚠️ {ep['idx']}: 数值跳变异常(low={low} vs {c['low']}, "
+                      f"high={high} vs {c['high']}), 沿用缓存")
+                out[code] = c
+                continue
+        rec = {"idx": ep["idx"], "high": high, "high_date": high_date,
                "low": low, "low_date": low_date, "since": since,
-               "last_checked": today, "src": src, "today_low": tlow}
+               "as_of": as_of, "src": src, "ok": True}
         cache[code] = rec
         out[code] = rec
         time.sleep(0.15)

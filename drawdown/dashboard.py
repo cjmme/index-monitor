@@ -18,14 +18,6 @@ SRC_CN = {"tencent": "腾讯", "csindex": "中证官网", "cnindex": "国证官�
           "nikkei": "日经官网", "yahoo": "Yahoo", "ytd": "—"}
 
 
-def _lv(x):
-    return x["v"] if isinstance(x, dict) else x
-
-
-def _dt(x):
-    return x.get("d") if isinstance(x, dict) else None
-
-
 def _load_state():
 
     f = BASE / "data" / "state.json"
@@ -47,60 +39,18 @@ def _is_date(d):
         and d[5:7].isdigit() and d[8:].isdigit()
 
 
-def update_snapshot(rows, state, mon=None):
-
-    """把今日收盘写进 state['last_close']；用盘中最低判定今日是否创监控以来新低。
-
-    先比较后更新, 所以标记只亮当天(除非连续多日天天创新低)。
-
-    返回 {ep_id: True}。"""
-
+def update_snapshot(rows, state):
+    """把今日收盘写进 state['last_close']（抓取失败时用于兜底展示）。
+    新低判定已上移到 monitor.py: 最低日 == 最新数据日。"""
     today = dt.date.today().isoformat()
-
     last_close = state.setdefault("last_close", {})
-
-    run_low = state.setdefault("run_min_low", {})
-
-    new_low = {}
-
     for r in rows:
-
         ep = r["ep"]
-
         k = f"{ep['idx']}@{ep['peak_date']}"
-
         if r.get("close") is not None:
             d = r.get("date") or ""
             last_close[k] = {"v": r["close"],
                              "d": d if _is_date(d) else today}   # 日期异常不落库
-
-        info = (mon or {}).get(ep["code"])
-
-        today_low = info.get("today_low") if info else None
-
-        if today_low is None:
-
-            continue                      # 无今日盘中价(未开盘/抓取失败), 无法判定创新低
-
-        prev = run_low.get(k)
-
-        if prev is None:                  # 首次: 以 episodes 中的历史低点为基线
-
-            base = ep.get("low")
-
-            if base is not None and today_low >= base:
-
-                run_low[k] = {"v": base, "d": ep.get("low_date", today)}
-
-                continue
-
-        if prev is None or today_low < prev["v"]:
-
-            new_low[k] = True
-
-            run_low[k] = {"v": today_low, "d": today}
-
-    return new_low
 
 
 
@@ -128,7 +78,6 @@ def _mon_band(low, peak):
 def build_dashboard_html(rows, thresholds, new_low, today):
     state = _load_state()
     last_close = state.get("last_close", {})
-    runtime_lows = state.get("run_min_low", {})
     trs = []
     for r in rows:
         ep = r["ep"]
@@ -154,13 +103,9 @@ def build_dashboard_html(rows, thresholds, new_low, today):
         days = ep.get("days", 0)
         is_mon = bool(ep.get("role") == "monitor")
         if is_mon:
-            # 监控行: 顶点固定, 最低点/最低日期由 monitor.py 每日刷新(可能不是今日)
+            # 监控行: 顶点/最低点/最低日期均由 monitor.py 的全量+增量扫描给出(唯一口径)
             if low is None:
                 low = r["close"]
-            # 运行期若创过更低, 用运行期值和日期(提前到这里, 使 最低/最大跌幅/档位/持续天数 口径一致)
-            rl = runtime_lows.get(k)
-            if rl and _lv(rl) < low:
-                low, low_date = _lv(rl), _dt(rl) or low_date
             if not days and low_date:
                 try:
                     days = (dt.date.fromisoformat(low_date)
@@ -285,7 +230,7 @@ function openActions(){{
 今日点位 = 最近一次收盘价（每日收盘后更新）。<br>
 <b>颜色</b>： 监控行左边框与徽标按当前回撤档位：<span style="color:#d29922">50%</span> /
 <span style="color:#f0883e">60%</span> / <span style="color:#f85149">70%</span> /
-<span style="color:#ff4d6d">80%</span>｜橙底 = 今日收盘创监控以来新低<br>
+<span style="color:#ff4d6d">80%</span>｜橙底 = 最新数据日创监控以来新低（数据源延迟的品种顺延一天）<br>
 <b>说明</b>：今日点位抓取失败时沿用最近一次有效收盘，并在其后标注 <span class="stale">（日期收盘）</span>。
 </p></body></html>"""
 

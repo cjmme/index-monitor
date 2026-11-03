@@ -3,8 +3,10 @@
 
 口径:
   - episodes.json 中 role=history 的历史周期只展示, 不参与提醒
-  - 每个指数最多一行"监控周期": 起点 = 该指数所有历史周期中最晚的 low_date,
-    之后自动找盘中最高点与其后的最低点（峰值只升不降、低点只降不升, 跨年不重置）
+  - 每个指数最多一行"监控周期": 起点 = 该指数所有历史周期中最晚 low_date 的次日,
+    监控期内最高 = 盘中最高点, 最低 = 该最高日之后(含当日)的盘中最低
+    (保证 high_date <= low_date); 全量重算 + 增量(按数据截止日 as_of)合并
+  - 新低标记: 最低日 == 最新数据日(数据及时即"今日"), 幂等, 与运行次数无关
   - 不再有分档警报推送; 每天只产一份摘要, 与六值指数合并成一条微信消息
 
 用法:
@@ -26,7 +28,7 @@ from pathlib import Path
 import requests
 
 sys.path.insert(0, str(Path(__file__).parent))
-from fetcher import fetch_quotes, monitor_highs  # noqa: E402
+from fetcher import fetch_quotes, monitor_highs, _next_day  # noqa: E402
 from dashboard import update_snapshot, build_dashboard_html, build_digest_md  # noqa: E402
 
 BASE = Path(__file__).parent
@@ -201,12 +203,26 @@ def archive(ep_id_str, state, unarchive=False):
 
 # ---------------------------------------------------------------- 主流程
 def monitor_starts(eps):
-    """每个指数的监控起点 = 它所有历史周期中最晚的 low_date（低点必晚于高点）。"""
+    """监控起点 = 该指数所有【历史周期】中最晚 low_date 的次日（低点当天属于上一轮周期）。
+    只看 role=history: 监控行自身的 low_date 每天在变, 不能拿来当起点, 否则窗口会漂移。"""
+    latest = {}
+    for e in eps:
+        if e.get("role") != "history":
+            continue
+        d = e.get("low_date") or e["peak_date"]
+        if e["code"] not in latest or d > latest[e["code"]]:
+            latest[e["code"]] = d
+    return {c: _next_day(d) for c, d in latest.items()}
+
+
+def fixed_peaks(eps, starts):
+    """没有历史周期的监控行(如中证旅游/中证消费): 顶点由 episodes.json 固定, 只刷新其后最低。
+    起点 = 该行的 peak_date（顶点当天也要算进去）。"""
     out = {}
     for e in eps:
-        d = e.get("low_date") or e["peak_date"]
-        if e["code"] not in out or d > out[e["code"]]:
-            out[e["code"]] = d
+        if e.get("role") == "monitor" and e["code"] not in starts:
+            if e.get("peak") and e.get("peak_date"):
+                out[e["code"]] = (e["peak"], e["peak_date"])
     return out
 
 
@@ -236,9 +252,12 @@ def main():
 
     # —— 监控周期: 起点自动推导(该指数最晚的历史低点), 结果增量缓存 ——
     starts = monitor_starts(episodes)
+    fps = fixed_peaks(episodes, starts)
     mon_codes = {e["code"] for e in episodes if e["role"] == "monitor"}
     src_by_code = {e["code"]: e.get("src") for e in episodes}
-    mon = monitor_highs(episodes, state, rebuild=args.rebuild, starts=starts)
+    mon = monitor_highs(episodes, state, rebuild=args.rebuild, starts=starts,
+                        fixed_peaks=fps)
+    state.pop("run_min_low", None)      # 旧的两套基线已废弃
 
     ytd_eps = []
     for code, info in mon.items():
@@ -256,7 +275,7 @@ def main():
                         "days": days, "yr": info["high_date"][:4],
                         "role": "monitor", "ongoing": True})
 
-    # episodes.json 中的监控行: 用抓到的最新低点刷新(顶点保持文件中的历史高点)
+    # episodes.json 中的监控行: 顶点与低点都用本次扫描结果直接赋值(可自愈, 不再单向只降)
     for e in episodes:
         if e["role"] != "monitor":
             continue
@@ -264,8 +283,8 @@ def main():
         if not info:
             continue
         e["src"] = info.get("src", e["src"])
-        if info["low"] < (e.get("low") or 1e18):
-            e["low"], e["low_date"] = info["low"], info["low_date"]
+        e["peak"], e["peak_date"] = info["high"], info["high_date"]
+        e["low"], e["low_date"] = info["low"], info["low_date"]
         try:
             e["days"] = (dt.date.fromisoformat(e["low_date"])
                          - dt.date.fromisoformat(e["peak_date"])).days
@@ -298,7 +317,16 @@ def main():
     print(f"  行情源返回 {ok_n}/{len(quotes)}")
 
     rows = evaluate(episodes, quotes, thresholds)
-    new_low = update_snapshot(rows, state, mon)
+    update_snapshot(rows, state)          # 只维护 last_close(抓取失败时的兜底展示)
+    # 新低 = 最低日 == 最新数据日: 数据及时的品种即"今日创新低", 数据延迟的品种在补上那天也会标;
+    # 与运行次数无关(幂等), 首次建缓存/补历史数据不会误标
+    new_low = {}
+    for info in mon.values():
+        if not info.get("ok"):
+            continue
+        ld, ao = info.get("low_date"), info.get("as_of")
+        if ld and ao and ld == ao:
+            new_low[f"{info['idx']}@{info['high_date']}"] = True
     save_state(state)
 
     REPORTS.mkdir(exist_ok=True)
