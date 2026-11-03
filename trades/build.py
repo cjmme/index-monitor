@@ -3,10 +3,9 @@
 
 流程
 ------------------------------------------------------------------
-1. 行情: 按 config.json 的 src 指定数据源(配置驱动)。默认 eastmoney 纯官方日线
-   (东财当日收盘后即含当日 OHLC, 不再用腾讯实时补当日); 源链与 secid 映射统一读
-   common/sources.json。增量抓取存 data/kline_<id>.csv —— 每天只补最近一段,
-   不全量重抓; CSV 增量追加, git diff 只有新增行。东财失败时回退国证官网。
+1. 行情: 国证指数网(深证系列全收益, 如 399606 创业板R) 增量抓取, 存 data/kline_<id>.csv
+   —— 每天只补最近一段, 不全量重抓; CSV 增量追加, git diff 只有新增行。
+   国证官网 T+1 更新时, 用腾讯实时补一根当日K线(收盘后为确定值), 次日官方数据覆盖。
 2. 买卖点: 只维护 product/type/date(/amount/note); point 可留空, 由程序按当日收盘回填。
    date 必须命中交易日, 否则报错并不画点（不静默取邻近交易日）。
    已填 point 与行情不一致时, 以行情收盘画图并在页面提示。
@@ -18,6 +17,7 @@
 """
 import datetime as dt
 import json
+import re
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -27,31 +27,11 @@ ROOT = BASE.parent
 DATA_DIR = BASE / "data"
 DATA_DIR.mkdir(exist_ok=True)
 EPISODES_FILE = ROOT / "common" / "episodes.json"
-SOURCES_FILE = ROOT / "common" / "sources.json"
 
 CNI_API = "http://hq.cnindex.com.cn/market/market/getIndexDailyDataWithDataFormat"
-EM_API = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+TENCENT_RT = "https://qt.gtimg.cn/q="
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "Chrome/120.0 Safari/537.36")
-
-
-def em_secid(code):
-    """东财 secid(配置驱动): 优先查 sources.json 的 secids 显式表, 未命中按
-    prefix_rules 由规范 code 的市场前缀推导; 都不匹配返回 None。
-    code 可能是纯数字(如 399606, trades/config.json 用法)或规范码(如 sz399606)。"""
-    try:
-        cfg = json.loads(SOURCES_FILE.read_text(encoding="utf-8")).get("eastmoney", {})
-    except Exception:
-        return None
-    for key in (code, "sz" + code if code.isdigit() else code):
-        hit = cfg.get("secids", {}).get(key)
-        if hit:
-            return hit
-        for rule in cfg.get("prefix_rules", []):
-            p = rule.get("prefix") or ""
-            if p and key.startswith(p) and len(key) > len(p):
-                return f"{rule['market']}.{key[len(p):]}"
-    return None
 
 # 点位类型 → 默认样式（levels 里可显式覆盖）
 LEVEL_STYLE = {
@@ -127,47 +107,61 @@ def fetch_cnindex(code, start, end, retries=3):
     return None
 
 
-def fetch_eastmoney(code, start, end, retries=3):
-    """东财 push2his 官方日线: 返回 [(date, open, high, low, close)] 升序, 失败返回 None。
-    东财当日收盘后即含当日 OHLC(纯日线源), 不再需要腾讯实时补当日。
-    接口字段 f51..f55 = 日期,开,收,高,低, 这里重排成 CSV 的 open,high,low,close 顺序。"""
-    secid = em_secid(code)
-    if not secid:
-        print(f"[ERROR] {code} 无东财 secid 映射")
+def tencent_symbol(code):
+    """国证纯代码 → 腾讯实时符号(需 sh/sz 前缀)。"""
+    c = str(code)
+    if c[:2] in ("sh", "sz", "hk", "us", "uk"):
+        return c
+    if c.startswith("399"):                 # 深证/国证指数
+        return "sz" + c
+    if c.startswith("000"):                 # 上证指数
+        return "sh" + c
+    if c[:2] in ("00", "15", "16", "30"):  # 深市股票/基金
+        return "sz" + c
+    return "sh" + c
+
+
+def fetch_tencent_today(code, max_date):
+    """腾讯实时补一根「最新交易日」K线: 返回 (date, open, high, low, close) 或 None。
+    取实时接口给出的最新交易日(收盘后为确定值), 只要不晚于 max_date 且 high >= low > 0;
+    调用方再用 bar[0] > 日线最后一天 过滤, 所以跨零点/非交易日运行、境外昨夜收盘、
+    停牌旧数据都不会被误补。"""
+    sym = tencent_symbol(code)
+    if not sym:
         return None
-    params = urllib.parse.urlencode({
-        "secid": secid, "fields1": "f1,f2,f3", "fields2": "f51,f52,f53,f54,f55",
-        "klt": 101, "fqt": 0, "lmt": 1000000,
-        "beg": start.replace("-", ""), "end": end.replace("-", "")})
-    url = f"{EM_API}?{params}"
-    last_err = None
-    for attempt in range(retries):
-        try:
-            req = urllib.request.Request(
-                url, headers={"User-Agent": UA, "Referer": "https://quote.eastmoney.com/"})
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                payload = json.loads(resp.read().decode("utf-8", "ignore"))
-            kl = (payload.get("data") or {}).get("klines") or []
-            out = []
-            for line in kl:
-                p = line.split(",")
-                if len(p) < 5:
-                    continue
+    try:
+        req = urllib.request.Request(
+            TENCENT_RT + sym,
+            headers={"User-Agent": UA, "Referer": "https://gu.qq.com/"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            text = resp.read().decode("gbk", "ignore")
+        for line in text.strip().split(";"):
+            if "~" not in line:
+                continue
+            f = line.split("~")
+            if len(f) < 35:
+                continue
+            raw = f[30].strip()
+            if len(raw) >= 8 and raw[:8].isdigit():        # 20261103161418
+                d = f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}"
+            else:                                          # 2026/11/03 15:57:33
+                m = re.match(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})", raw)
+                d = (f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+                     if m else "")
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", d) or d > max_date:
+                return None
+
+            def to_f(x):
                 try:
-                    # 日期, 开, 收, 高, 低 -> 日期, 开, 高, 低, 收
-                    out.append((p[0], float(p[1]), float(p[3]),
-                                float(p[4]), float(p[2])))
+                    return float(x)
                 except (TypeError, ValueError):
-                    continue
-            if not out:
-                raise RuntimeError("接口返回空 K 线")
-            out.sort(key=lambda x: x[0])
-            return out
-        except Exception as e:                  # noqa: BLE001
-            last_err = e
-            print(f"[RETRY] {code} 东财第 {attempt + 1} 次失败："
-                  f"{type(e).__name__}: {str(e)[:80]}")
-    print(f"[ERROR] {code} 东财行情抓取失败：{last_err}")
+                    return 0.0
+
+            o, h, lo, c = to_f(f[5]), to_f(f[33]), to_f(f[34]), to_f(f[3])
+            if h >= lo > 0 and c > 0:
+                return (d, o, h, lo, c)
+    except Exception as e:                  # noqa: BLE001
+        print(f"[WARN] 腾讯实时补当日失败：{type(e).__name__}: {str(e)[:60]}")
     return None
 
 
@@ -196,35 +190,35 @@ def write_csv(path, rows):
 
 
 def load_quote(sym, today):
-    """增量更新行情(配置驱动)。返回 (rows, stale) —— stale=True 表示抓取失败、沿用旧数据。
-    src=eastmoney: 东财纯官方日线(当日收盘后即含当日 OHLC); 失败回退国证官网。
-    src=cnindex: 国证官网。不再有腾讯实时补当日, 口径单一。"""
+    """增量更新行情。返回 (rows, stale) —— stale=True 表示本次抓取失败、沿用旧数据。"""
     path = DATA_DIR / f"kline_{sym['id']}.csv"
     old = read_csv(path)
     start = sym["start"]
     if old:
         start = (dt.date.fromisoformat(old[-1][0]) - dt.timedelta(days=30)).isoformat()
-
-    src = sym.get("src", "eastmoney")
-    if src == "eastmoney":
-        fresh = fetch_eastmoney(sym["code"], start, today)
-        if not fresh:
-            print(f"[WARN] {sym['name']} 东财失败，回退国证官网")
-            fresh = fetch_cnindex(sym["code"], start, today)
-    else:
-        fresh = fetch_cnindex(sym["code"], start, today)
-
+    fresh = fetch_cnindex(sym["code"], start, today)
     if fresh:
         merged = {d: (o, h, lo, c) for d, o, h, lo, c in old}
         for d, o, h, lo, c in fresh:
             merged[d] = (o, h, lo, c)
         rows = sorted((d, *v) for d, v in merged.items())
         write_csv(path, rows)
-        return rows, False
-    if old:
+        stale = False
+    elif old:
         print(f"[WARN] {sym['name']} 抓取失败，沿用 CSV 数据（截至 {old[-1][0]}）")
-        return old, True
-    return [], False
+        rows, stale = old, True
+    else:
+        return [], False
+    # 国证官网 T+1 更新: 日线最后一天早于今天时, 用腾讯实时补一根当日K线(收盘后为确定值)
+    if rows and rows[-1][0] < today:
+        bar = fetch_tencent_today(sym["code"], today)
+        if bar and bar[0] > rows[-1][0]:
+            print(f"[INFO] {sym['name']} 日线截至 {rows[-1][0]}，"
+                  f"补腾讯实时当日K线 {bar[0]}（收盘 {bar[4]}）")
+            rows = sorted(rows + [bar])
+            if not stale:
+                write_csv(path, rows)   # 落盘快照; 次日国证真实值自动覆盖
+    return rows, stale
 
 
 # ---------------------------------------------------------------------------

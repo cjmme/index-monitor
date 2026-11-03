@@ -26,21 +26,18 @@ DATA_DIR.mkdir(exist_ok=True)
 SOURCES_FILE = Path(__file__).parent.parent / "common" / "sources.json"
 
 
-def _load_section(name, default):
-    """读 sources.json 的一个顶层段; 配置是唯一真相源, 缺段时用默认值不影响其它链路。"""
+def _load_routes():
     try:
-        return json.loads(SOURCES_FILE.read_text(encoding="utf-8")).get(name, default)
+        return json.loads(SOURCES_FILE.read_text(encoding="utf-8"))["routes"]
     except Exception:
-        return default
+        return {}
 
 
-ROUTES = _load_section("routes", {})
-KLINE_ROUTES = _load_section("kline_routes", {})
-EM_CFG = _load_section("eastmoney", {})
+ROUTES = _load_routes()
 
 
 def src_chain(code):
-    """今日点位源链(按序尝试)。未登记的代码按格式推断, 避免新加品种漏登记即取不到数。"""
+    """该代码的源链(按序尝试)。未登记的代码按格式推断, 避免新加品种漏登记即取不到数。"""
     ch = ROUTES.get(code)
     if ch:
         return ch
@@ -51,13 +48,6 @@ def src_chain(code):
     if code[:2] in ("sh", "sz", "hk", "us", "uk"):
         return ["tencent", "csindex", "cnindex", "eastmoney", "yahoo"]
     return ["csindex", "eastmoney", "yahoo"]
-
-
-def kline_chain(code):
-    """区间日线(OHLC)源链: 优先读 kline_routes 的显式覆盖, 未登记则沿用 routes。
-    两条链分开是刻意的: 今日点位要实时(腾讯), 区间日线要官方纯日线(东财)。"""
-    ch = KLINE_ROUTES.get(code)
-    return ch if isinstance(ch, list) and ch else src_chain(code)
 
 
 # 深证/国证原生指数: 中证官网不收录(实测返回空)
@@ -86,16 +76,7 @@ def _sym_cnindex(code):
 
 
 def _sym_eastmoney(code):
-    """东财 secid(配置驱动): 先查 sources.json 的 secids 显式表, 未命中按 prefix_rules
-    由规范 code 的市场前缀推导, 都不匹配返回 None(该源不适用, 不发无效请求)。"""
-    hit = EM_CFG.get("secids", {}).get(code)
-    if hit:
-        return hit
-    for rule in EM_CFG.get("prefix_rules", []):
-        p = rule.get("prefix") or ""
-        if p and code.startswith(p) and len(code) > len(p):
-            return f"{rule['market']}.{code[len(p):]}"
-    return None
+    return EM_SECID.get(code)
 
 
 def _sym_yahoo(code):
@@ -178,6 +159,37 @@ def _to_f(s):
         return float(s)
     except (TypeError, ValueError):
         return 0.0
+
+
+def _tencent_realtime_bar(code, max_date):
+    """腾讯实时行情补一根「最新交易日K线」: 返回 (date, high, low) 或 None。
+    取实时接口给出的最新交易日(收盘后为确定值), 只要不晚于 max_date 且 high >= low > 0。
+    用于日线源 T+1 更新(国证官网)导致缺当日/最新交易日的场景; 调用方再用
+    bar[0] > 日线最后一天 过滤, 所以境外昨夜收盘、停牌旧数据都不会被误补。
+    不要求 == max_date: 跨零点或非交易日运行时, 最新交易日仍是上一交易日。"""
+    sym = _sym_tencent(code)
+    # 美股/英国的实时行情是昨夜收盘, 补进去只会污染, 直接跳过
+    if sym is None or code[:2] in ("us", "uk"):
+        return None
+    try:
+        r = requests.get("https://qt.gtimg.cn/q=" + sym,
+                         headers={**UA, "Referer": "https://gu.qq.com/"}, timeout=15)
+        r.encoding = "gbk"
+        for line in r.text.strip().split(";"):
+            if "~" not in line:
+                continue
+            f = line.split("~")
+            if len(f) < 35:
+                continue
+            d = _tencent_date(f[30])
+            if not _is_date(d) or d > max_date:
+                return None
+            high, low = _to_f(f[33]), _to_f(f[34])
+            if high >= low > 0:
+                return (d, high, low)
+    except Exception:
+        pass
+    return None
 
 
 def _csindex_batch(codes):
@@ -405,15 +417,23 @@ def _low_after(rows, high_date, cur_low=None, cur_low_date=None):
 
 
 def fetch_window(code, start, end):
-    """按 kline_routes 源链取 [start, end] 全量官方日线, 返回 (rows, src); 全失败返回 (None, "")。
-    东财等纯日线源当日收盘后即含当日 OHLC, 口径单一, 不再用腾讯实时补当日(已删除 +rt 混源)。"""
-    for sname in kline_chain(code):
+    """按源链取 [start, end] 全量日线, 返回 (rows, src); 全部失败返回 (None, "")。
+    日线源 T+1 更新(如国证官网)导致缺当日时, 用腾讯实时补一根当日K线, 避免 as_of 停滞;
+    此时 src 追加 '+rt' 标记, 页面来源列显示本次实际用到的源。"""
+    for sname in src_chain(code):
         sym = SYMBOL.get(sname, lambda c: None)(code)
         if sym is None:
             continue
         rows = _kline_for(sname, sym, start, end)
         if rows:
-            return _norm(rows), sname
+            norm, src = _norm(rows), sname
+            if norm and norm[-1][0] < end:
+                bar = _tencent_realtime_bar(code, end)
+                if bar and bar[0] > norm[-1][0]:
+                    norm.append(bar)
+                    norm.sort()
+                    src = sname + "+rt"
+            return norm, src
     return None, ""
 
 
@@ -545,30 +565,32 @@ def _yahoo_ytd(code, start, end):
     return None
 
 
+EM_SECID = {"931151": "2.931151", "930633": "2.930633", "932000": "2.932000",
+            "H00922": "2.H00922", "H30533": "2.H30533", "H30470": "2.H30470",
+            "hkHSHCI": "100.HSHCI", "^TWII": "100.TWII", "^KS11": "100.KS11",
+            "^GDAXI": "100.GDAXI", "^FCHI": "100.FCHI", "^HSHCI": "100.HSHCI"}
+
+
 def _eastmoney_ytd(secid, start, end):
-    """东方财富K线: 覆盖沪深/国证指数、中证9xxxxx/Hxxxxx、港股指数、全球指数。
-    secid 由 sources.json 的 eastmoney 段配置驱动（SYMBOL['eastmoney'] 已完成适配）。
-    beg/end 一次可取十几年全量(全量重扫用), 用 lmt 放开条数上限并加长 timeout。"""
+    """东方财富K线: 覆盖中证9xxxxx/Hxxxxx、港股指数、全球指数(部分网络限流)。
+    传入的 secid 由 EM_SECID 映射得到（SYMBOL['eastmoney'] 已完成适配）。"""
     if not secid:
         return None
-    for attempt in range(2):
-        try:
-            r = requests.get(
-                "https://push2his.eastmoney.com/api/qt/stock/kline/get",
-                params={"secid": secid, "fields1": "f1,f2,f3",
-                        "fields2": "f51,f52,f53,f54,f55", "klt": 101, "fqt": 0,
-                        "beg": start.replace("-", ""), "end": end.replace("-", ""),
-                        "lmt": 1000000},
-                headers={**UA, "Referer": "https://quote.eastmoney.com/"}, timeout=30)
-            kl = (r.json().get("data") or {}).get("klines") or []
-            rows = [(x.split(",")[0], float(x.split(",")[3]), float(x.split(",")[4]))
-                    for x in kl if len(x.split(",")) >= 5]   # 日期, 最高, 最低
-            if rows:
-                rows.sort()
-                return rows
-        except Exception:
-            pass
-        time.sleep(0.4)
+    try:
+        r = requests.get(
+            "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+            params={"secid": secid, "fields1": "f1,f2,f3",
+                    "fields2": "f51,f52,f53,f54,f55", "klt": 101, "fqt": 0,
+                    "beg": start.replace("-", ""), "end": end.replace("-", "")},
+            headers={**UA, "Referer": "https://quote.eastmoney.com/"}, timeout=10)
+        kl = (r.json().get("data") or {}).get("klines") or []
+        rows = [(x.split(",")[0], float(x.split(",")[3]), float(x.split(",")[4]))
+                for x in kl if len(x.split(",")) >= 5]   # 日期, 最高, 最低
+        if rows:
+            rows.sort()
+            return rows
+    except Exception:
+        pass
     return None
 
 

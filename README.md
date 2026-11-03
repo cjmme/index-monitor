@@ -14,7 +14,7 @@ index-monitor/
 │   └── data/                   #   六值自身数据
 ├── drawdown/                   # 历史最大回撤监控
 │   ├── config.json             #   回撤档位配置
-│   ├── fetcher.py              #   数据抓取：按 sources.json 双链(点位/日线)，腾讯/中证/国证/东财/日经/Yahoo
+│   ├── fetcher.py              #   数据抓取：按 sources.json 源链，腾讯/中证/国证/东财/日经/Yahoo
 │   ├── monitor.py              #   分档状态机（50/60/70/80%报警，反弹2pp重置）
 │   ├── dashboard.py            #   仪表盘 HTML 生成
 │   └── data/                   #   state.json(报警状态+缓存) / history.json(每日快照)
@@ -44,33 +44,14 @@ index-monitor/
 - `index.html`：合并单页（Tab 切换，hash 路由 + localStorage 记忆）
 - 子页面：`six-worth-chart.html` / `drawdown-monitor.html` / `trades-dashboard.html`
 
-## 数据源路由（common/sources.json）— 配置驱动
+## 数据源路由（common/sources.json）
 
-取数的**唯一真相源**。改源/加品种只改这一个 JSON，不改代码。分三段：
-
-| 段 | 作用 |
-|---|---|
-| `routes` | **今日点位**有序源链（腾讯实时/中证/新浪/Yahoo 等），按序尝试、第一个成功即采用 |
-| `kline_routes` | **区间日线 OHLC**源链覆盖（未登记则沿用 `routes`）。9 个深证/国证 `399xxx` 一律 `eastmoney` 优先，失败逐级回退 |
-| `eastmoney` | 东财纯日线源的 `secids` 显式映射 + `prefix_rules` 前缀推导规则 + `kline_codes` 清单 |
+取数的**唯一真相源**。每个指数登记一条有序源链，程序按序尝试，第一个成功的即采用；不再逐个源猜测，不支持该代码的源直接跳过、不发无效请求。
 
 ```json
-"sh000922": ["tencent", "csindex"],                    // routes: 今日点位
-"sz399606": ["eastmoney", "cnindex", "tencent"],      // kline_routes: 区间日线
-"prefix_rules": [{"prefix": "sz", "market": "0"}]     // sz399606 → secid 0.399606
+"sh000922": ["tencent", "csindex"],   // 主源腾讯，失败才退中证
+"930633":   ["eastmoney", "csindex"], // 中证自定义指数，腾讯无此品种
 ```
-
-**两条链为何分开**：今日点位要实时（腾讯最及时）；区间日线（监控最高/最低点、买卖点页 K 线）要**官方纯日线**。东财当日收盘后即含当日 OHLC，口径单一，不再用腾讯实时补当日（旧的 `+rt` 混源已删除）。
-
-**东财 secid 规律**（`prefix_rules` 自动推导，特殊品种在 `secids` 显式登记）：
-
-| 规范 code | secid | 例 |
-|---|---|---|
-| `sh` + 6 位 | `1.` + 代码 | `sh000001` → `1.000001` |
-| `sz` + 6 位 | `0.` + 代码 | `sz399606` → `0.399606` |
-| 中证自定义 `9xxxxx` / `Hxxxxx` | `2.` + 原生码 | `930633` → `2.930633` |
-| `hk` / `^` | `100.` + 名称 | `hkHSHCI` → `100.HSHCI` |
-| 美股/英股/日经/商品外汇 | 不适用（返回 `None`，不发无效请求） | — |
 
 **code 规范格式**（`episodes.json` 与路由表共用同一套）：
 
@@ -82,11 +63,11 @@ index-monitor/
 | 全球指数 | `^` + 代码 | `^GDAXI`、`^TWII` |
 | 日经 / 商品外汇 | 源原生 | `N225`、`BZ=F` |
 
-各源用 `SYMBOL[src]` 适配器把规范 code 转成自己的符号（腾讯用 `sh000922`、中证用 `000922`、东财用 `0.399606`、新浪用 `rt_hkHSHCI`），返回 `None` 即该源不支持。
+各源用 `SYMBOL[src]` 适配器把规范 code 转成自己的符号（如腾讯用 `sh000922`、中证用 `000922`、新浪用 `rt_hkHSHCI`），返回 `None` 即该源不支持。
 
-**加新品种**：`sources.json` 加一行 + `episodes.json` 加条目，code 用上表规范格式即可（前缀规则会自动推出东财 secid）。
+**加新品种**：`sources.json` 加一行 + `episodes.json` 加条目，code 用上表规范格式即可。
 
-> 中证官网限流频繁，今日点位主源尽量用腾讯；区间日线对 9 个 `399xxx` 用东财纯官方日线，国证官网/腾讯降为兜底。
+> 中证官网限流频繁，故主源尽量用腾讯（当前 32 个），中证降为备源；仅 `H11136` 无替代仍以中证为主源。
 
 ## trades 模块
 
@@ -98,7 +79,7 @@ index-monitor/
 
 **加关键点位**：编辑 `levels` 数组，`kind` 用 `support` / `resistance`（默认紫色虚线贯穿），或其他自定义值。
 
-**加品种**：`config.json` 追加一条即可（id 用指数代码）；`src` 指定行情源，默认 `eastmoney`（东财纯官方日线，当日收盘后即含当日 OHLC），失败自动回退国证官网 `cnindex`。secid 映射统一读 `common/sources.json`，无需改代码。
+**加品种**：`config.json` 追加一条即可（id 用指数代码）。
 
 > `amount`（投入金额）仅用于将来计算成本线，不在图上显示。成本线：份额 = 金额 ÷ 当日点位，成本点位 = Σ金额 ÷ Σ份额；目前 `cost.enabled=false`，不绘制。
 

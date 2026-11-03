@@ -1,5 +1,5 @@
 {
- "_说明": "源路由表。code 统一用「市场前缀+代码」规范格式(sh/sz/hk/us/uk + 代码; 中证自定义指数保留 930xxx/Hxxxxx 原生; 全球指数 ^XXXX; 商品外汇用 Yahoo 原生)。routes[code] 为今日点位的有序源链, kline_routes[code] 为区间日线(OHLC)的有序源链(未登记则沿用 routes), eastmoney 段为东财纯日线源的 secid 映射与推导规则。取数按序尝试, 第一个成功的即采用, 不再做全源猜测。新增品种只需在此加一行并同步 episodes.json。",
+ "_说明": "源路由表。code 统一用「市场前缀+代码」规范格式(sh/sz/hk/us/uk + 代码; 中证自定义指数保留 930xxx/Hxxxxx 原生; 全球指数 ^XXXX; 商品外汇用 Yahoo 原生)。routes[code] 为有序源链, 取数按序尝试, 第一个成功的即采用, 不再做全源猜测。新增品种只需在此加一行并同步 episodes.json。",
  "_格式约定": {
   "sh/sz": "沪深交易所指数与基金, 例 sh000001 / sz399606",
   "hk": "港股指数, 例 hkHSI",
@@ -8,47 +8,6 @@
   "^XXXX": "全球指数, 走东财或 Yahoo",
   "N225": "日经, 走日经官网 CSV",
   "BZ=F 等": "商品与外汇, 走 Yahoo"
- },
- "eastmoney": {
-  "_说明": "东财 push2his 官方日线(纯日线源): secid = 市场号.代码。优先查 secids 显式表, 未命中按 prefix_rules 推导, 都不匹配则该源不适用(返回 None, 不发无效请求)。东财当日收盘后即出当日 OHLC, 不再需要腾讯实时补当日, 口径单一。",
-  "_secid规律": "sh→1.xxxxxx(沪), sz→0.xxxxxx(深/国证), 中证自定义 9xxxxx/Hxxxxx→2.原生, hk/^→100.代码; 美股/英股/日经/商品外汇不适用",
-  "secids": {
-   "930633": "2.930633",
-   "931151": "2.931151",
-   "932000": "2.932000",
-   "H00922": "2.H00922",
-   "H30533": "2.H30533",
-   "H30470": "2.H30470",
-   "H11136": "2.H11136",
-   "hkHSHCI": "100.HSHCI",
-   "^HSHCI": "100.HSHCI",
-   "^TWII": "100.TWII",
-   "^KS11": "100.KS11",
-   "^GDAXI": "100.GDAXI",
-   "^FCHI": "100.FCHI"
-  },
-  "prefix_rules": [
-   {"prefix": "sh", "market": "1"},
-   {"prefix": "sz", "market": "0"},
-   {"prefix": "hk", "market": "100"},
-   {"prefix": "^", "market": "100"}
-  ],
-  "kline_codes": [
-   "sz399006", "sz399106", "sz399393", "sz399395", "sz399606",
-   "sz399967", "sz399971", "sz399975", "sz399989"
-  ]
- },
- "kline_routes": {
-  "_说明": "区间日线(OHLC)源链覆盖: 这些品种的监控最高/最低点与买卖点行情一律优先用东财纯官方日线; 未登记的品种沿用 routes。东财失败才逐级回退, 保证不丢数据。",
-  "sz399006": ["eastmoney", "cnindex", "tencent"],
-  "sz399106": ["eastmoney", "cnindex", "tencent"],
-  "sz399393": ["eastmoney", "cnindex", "tencent"],
-  "sz399395": ["eastmoney", "cnindex", "tencent"],
-  "sz399606": ["eastmoney", "cnindex", "tencent"],
-  "sz399967": ["eastmoney", "csindex", "tencent"],
-  "sz399971": ["eastmoney", "csindex", "tencent"],
-  "sz399975": ["eastmoney", "csindex", "tencent"],
-  "sz399989": ["eastmoney", "csindex", "tencent"]
  },
  "routes": {
   "sh000001": ["tencent", "csindex"],
