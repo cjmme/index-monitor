@@ -5,6 +5,7 @@
 ```
 index-monitor/
 ├── common/                     # 跨模块公用的数据与资源
+│   ├── sources.json            #   源路由表：code → 有序源链（取数唯一真相源）
 │   ├── episodes.json           #   历史周期数据（drawdown / trades 共用）
 │   └── vendor/echarts.min.js   #   ECharts（页面内联，零外链）
 ├── six-worth/                  # 六值指数图
@@ -13,7 +14,7 @@ index-monitor/
 │   └── data/                   #   六值自身数据
 ├── drawdown/                   # 历史最大回撤监控
 │   ├── config.json             #   回撤档位配置
-│   ├── fetcher.py              #   数据抓取：中证官网→腾讯K线→东财→日经CSV→Yahoo（全免费）
+│   ├── fetcher.py              #   数据抓取：按 sources.json 源链，腾讯/中证/国证/东财/日经/Yahoo
 │   ├── monitor.py              #   分档状态机（50/60/70/80%报警，反弹2pp重置）
 │   ├── dashboard.py            #   仪表盘 HTML 生成
 │   └── data/                   #   state.json(报警状态+缓存) / history.json(每日快照)
@@ -42,6 +43,31 @@ index-monitor/
 - 访问地址：`https://cjmme.github.io/index-monitor-pages/`
 - `index.html`：合并单页（Tab 切换，hash 路由 + localStorage 记忆）
 - 子页面：`six-worth-chart.html` / `drawdown-monitor.html` / `trades-dashboard.html`
+
+## 数据源路由（common/sources.json）
+
+取数的**唯一真相源**。每个指数登记一条有序源链，程序按序尝试，第一个成功的即采用；不再逐个源猜测，不支持该代码的源直接跳过、不发无效请求。
+
+```json
+"sh000922": ["tencent", "csindex"],   // 主源腾讯，失败才退中证
+"930633":   ["eastmoney", "csindex"], // 中证自定义指数，腾讯无此品种
+```
+
+**code 规范格式**（`episodes.json` 与路由表共用同一套）：
+
+| 市场 | 格式 | 例 |
+|---|---|---|
+| 沪深 | `sh`/`sz` + 6 位 | `sh000001`、`sh000922`、`sz399606` |
+| 港股 / 美股 / 英股 | `hk` / `us` / `uk` + 代码 | `hkHSI`、`usINX`、`ukUKX` |
+| 中证自定义（交易所无行情） | 中证原生 | `930633`、`H30533` |
+| 全球指数 | `^` + 代码 | `^GDAXI`、`^TWII` |
+| 日经 / 商品外汇 | 源原生 | `N225`、`BZ=F` |
+
+各源用 `SYMBOL[src]` 适配器把规范 code 转成自己的符号（如腾讯用 `sh000922`、中证用 `000922`、新浪用 `rt_hkHSHCI`），返回 `None` 即该源不支持。
+
+**加新品种**：`sources.json` 加一行 + `episodes.json` 加条目，code 用上表规范格式即可。
+
+> 中证官网限流频繁，故主源尽量用腾讯（当前 32 个），中证降为备源；仅 `H11136` 无替代仍以中证为主源。
 
 ## trades 模块
 
