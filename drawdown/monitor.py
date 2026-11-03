@@ -257,7 +257,6 @@ def main():
     src_by_code = {e["code"]: e.get("src") for e in episodes}
     mon = monitor_highs(episodes, state, rebuild=args.rebuild, starts=starts,
                         fixed_peaks=fps)
-    state.pop("run_min_low", None)      # 旧的两套基线已废弃
 
     ytd_eps = []
     for code, info in mon.items():

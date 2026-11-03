@@ -154,35 +154,6 @@ def _tencent_batch(codes):
     return out
 
 
-def _csindex_kline_peak(code):
-    """中证官网历史K线取区间最高价（用于自动顶点）。"""
-    try:
-        u = (f"https://www.csindex.com.cn/csindex-home/perf/index-perf"
-             f"?indexCode={code}&startDate=20150101&endDate=20261231")
-        d = requests.get(u, headers={**UA, "Referer": "https://www.csindex.com.cn/"},
-                         timeout=15).json().get("data") or []
-        return max((float(row["close"]) for row in d if row.get("close")), default=None)
-    except Exception:
-        return None
-
-
-def resolve_auto_peaks(episodes, quotes, state):
-    """peak=null 的进行中顶点：优先用中证官网历史最高价，结果缓存到 state。
-    注意: 若接口不可用, 需在 config 中手工填写 peak。"""
-    updated = False
-    for ep in episodes:
-        if ep.get("peak") is not None:
-            continue
-        key = _ep_id(ep)
-        if state.get("auto_peaks", {}).get(key):
-            continue
-        peak = _csindex_kline_peak(ep["code"])
-        if peak:
-            state.setdefault("auto_peaks", {})[key] = peak
-            updated = True
-    return updated
-
-
 def _to_f(s):
     try:
         return float(s)
@@ -614,7 +585,8 @@ def monitor_highs(episodes, state, today=None, rebuild=False,
       - 增量: 只抓 [as_of, today]（as_of = 上次数据的实际截止日, 含当天重叠）;
         顶点不变时取"窗口内 high_date 之后的全局最低"与缓存取更小;
         窗口内出现更高点则更新顶点, 并把最低重置为新顶点之后的最低
-      - 缓存只用于"本次抓取失败时兜底展示", 不参与计算
+      - 缓存参与增量计算(顶点比较/低点取更小), 同时是抓取失败时的兜底展示;
+        as_of 是下次增量起点, since 变化(归档周期)时自动作废并全量重扫
       - 新低判定交给调用方: low_date == as_of（最新数据日就是最低日）
     返回 {code: {"idx","high","high_date","low","low_date","since","as_of","src","ok"}}
     """
@@ -623,6 +595,14 @@ def monitor_highs(episodes, state, today=None, rebuild=False,
     fixed_peaks = fixed_peaks or {}
     deadline = time.time() + deadline_sec
     cache = state.setdefault("monitor", {})
+    # 兼容旧口径缓存(带 last_checked/today_low, 缺 as_of): 统一字段并标为"本次未取到数据",
+    # 避免旧字段永久残留; 一旦该品种 K 线源恢复, 下次运行会按新口径自动重算
+    for rec in cache.values():
+        if "as_of" not in rec:
+            d = rec.pop("last_checked", None)
+            rec.pop("today_low", None)
+            rec["as_of"] = min(d if _is_date(d) else today, today)
+            rec["ok"] = False
     out, seen = {}, set()
     for ep in episodes:
         code = ep["code"]
@@ -699,7 +679,3 @@ def monitor_highs(episodes, state, today=None, rebuild=False,
         out[code] = rec
         time.sleep(0.15)
     return out
-
-
-def _ep_id(ep):
-    return f"{ep['idx']}@{ep['peak_date']}"

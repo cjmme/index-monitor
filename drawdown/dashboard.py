@@ -41,9 +41,14 @@ def _is_date(d):
 
 def update_snapshot(rows, state):
     """把今日收盘写进 state['last_close']（抓取失败时用于兜底展示）。
-    新低判定已上移到 monitor.py: 最低日 == 最新数据日。"""
+    新低判定已上移到 monitor.py: 最低日 == 最新数据日。
+    顺带清掉顶点日期已变/周期已归档的孤儿 key，避免 last_close 无限堆积。"""
     today = dt.date.today().isoformat()
     last_close = state.setdefault("last_close", {})
+    keys = {f"{r['ep']['idx']}@{r['ep']['peak_date']}" for r in rows}
+    for k in list(last_close):
+        if k not in keys:
+            del last_close[k]
     for r in rows:
         ep = r["ep"]
         k = f"{ep['idx']}@{ep['peak_date']}"
