@@ -14,9 +14,6 @@ BASE = Path(__file__).parent
 
 
 SRC_CN = {"tencent": "腾讯", "csindex": "中证官网", "cnindex": "国证官网",
-          "cnindex+rt": "国证官网+腾讯实时", "csindex+rt": "中证官网+腾讯实时",
-          "tencent+rt": "腾讯(实时)", "eastmoney+rt": "东财+腾讯实时",
-          "sina_hk+rt": "新浪+腾讯实时",
           "eastmoney": "东财", "sina_hk": "新浪",
           "nikkei": "日经官网", "yahoo": "Yahoo", "ytd": "—"}
 

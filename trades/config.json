@@ -1,11 +1,11 @@
 {
- "_说明": "品种配置。id 统一用指数代码（与行情文件名 kline_<id>.csv 对应，零歧义）；加新品种只需在这里追加一条。",
+ "_说明": "品种配置。id 统一用指数代码（与行情文件名 kline_<id>.csv 对应，零歧义）；src 指定行情源(eastmoney 东财纯官方日线 / cnindex 国证官网)，secid 映射统一读 common/sources.json；加新品种只需在这里追加一条。",
  "symbols": [
   {
    "id": "399606",
    "name": "创业板R",
    "code": "399606",
-   "src": "cnindex",
+   "src": "eastmoney",
    "start": "2015-01-05"
   }
  ]
