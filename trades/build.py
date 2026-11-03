@@ -8,9 +8,11 @@
 2. 买卖点: 只维护 product/type/date(/amount/note); point 可留空, 由程序按当日收盘回填。
    date 必须命中交易日, 否则报错并不画点（不静默取邻近交易日）。
    已填 point 与行情不一致时, 以行情收盘画图并在页面提示。
-3. 距支撑位跌幅: (最新收盘 - 支撑位) ÷ 最新收盘 × 100%, 保留 1 位小数, 显示在图右侧绿色方块内。
+3. 距支撑位跌幅: (最新收盘 - 支撑位) ÷ 最新收盘 × 100%, 保留 1 位小数,
+   显示在绘图区右侧留白带的绿色方块内(不压行情)。
 4. 页面: 浅色主题 ECharts —— 收盘折线 + 买卖圆点(红买/绿卖) + 支撑位紫色虚线贯穿
-   + 最高/最低标注(取自 common/episodes.json) + 绿色方块。
+   + 最高/最低标注(取自 common/episodes.json) + 历史轮回撤幅度蓝色框(最低点左侧)
+   + 右侧留白带内的绿色方块与支撑位文字。
 """
 import datetime as dt
 import json
@@ -168,8 +170,10 @@ def episode_marks(eps, code, date_set):
         ld, lv = e.get("low_date"), e.get("low")
         if lv and ld:
             if ld in date_set:
+                dd = (float(lv) / float(pv) - 1.0) * 100.0 if pv else None
                 marks.append({"date": ld, "value": float(lv), "pos": "bottom",
-                              "text": f"{ld[:4]}年 最低 {fmt(lv)}"})
+                              "text": f"{ld[:4]}年 最低 {fmt(lv)}",
+                              "dd": f"{dd:.1f}%" if dd is not None else None})
             else:
                 skipped.append(f"周期 {e.get('yr')} 低点日期 {ld} 不在行情内")
     marks.sort(key=lambda m: m["date"])
@@ -291,28 +295,29 @@ var DATA = __DATA__;
 var ids = Object.keys(DATA);
 var chart = echarts.init(document.getElementById('chart'));
 var cur = ids[0];
+var GR = 104;                 // 绘图区右侧留白带宽度：绿色框/支撑位文字放这里，不压行情
 
 function render(id){
+  cur = id;
   var d = DATA[id], marks = [];
   (d.marks || []).forEach(function(m){
     marks.push({coord:[m.date, m.value], symbol:'circle', symbolSize:7,
       itemStyle:{color: m.pos === 'top' ? '#d73a49' : '#0969da'},
       label:{formatter:m.text, position:m.pos, color:'#24292f',
              fontSize:11, fontWeight:'bold'}});
+    if (m.dd){                // 历史轮：最低点左边加蓝色回撤幅度框
+      marks.push({coord:[m.date, m.value], symbol:'rect',
+        symbolSize:[52,20], symbolOffset:[-40,0],
+        itemStyle:{color:'#0969da'},
+        label:{formatter:m.dd, position:'inside', color:'#fff',
+               fontSize:11, fontWeight:'bold'}});
+    }
   });
-  if (d.box){
-    marks.push({coord:[d.box.date, d.box.value], symbol:'rect',
-      symbolSize:[60,22], symbolOffset:[-56,0],
-      itemStyle:{color:'#2da44e'},
-      label:{formatter:d.box.text, position:'inside', color:'#fff',
-             fontSize:12, fontWeight:'bold'}});
-  }
   var ml = {silent:true, symbol:'none', data:[]};
   (d.levels || []).forEach(function(l){
     ml.data.push({yAxis:l.value,
       lineStyle:{color:l.color, type:l.style, width:2},
-      label:{formatter:l.label + ' ' + l.value, position:'insideEndBottom',
-             color:l.color, fontSize:11}});
+      label:{show:false}});  // 支撑位文字改画到右侧留白带（updateBand）
   });
   var pts = (d.trades || []).map(function(t){
     return {value:[t.date, t.point],
@@ -325,7 +330,7 @@ function render(id){
     backgroundColor:'#ffffff',
     title:{text:d.name + ' · 买卖点', left:'center', top:8,
            textStyle:{fontSize:15, color:'#24292f'}},
-    grid:{left:68, right:44, top:48, bottom:46},
+    grid:{left:68, right:GR, top:48, bottom:46},
     tooltip:{trigger:'axis', axisPointer:{type:'cross'}},
     xAxis:{type:'category', data:d.dates, boundaryGap:false,
       axisLine:{lineStyle:{color:'#8c959f'}},
@@ -360,6 +365,7 @@ function render(id){
     ]
   };
   chart.setOption(opt, true);
+  updateBand();                         // 右侧留白带：绿色框 + 支撑位文字（按 y 轴换算像素）
   var w = document.getElementById('warn');
   if (d.warnings && d.warnings.length){
     w.style.display='block';
@@ -369,6 +375,31 @@ function render(id){
     '数据日期 ' + d.updated + '　|　' + d.dates.length + ' 个交易日' +
     (d.box ? '　|　最新收盘 ' + d.box.close + '，距支撑位 ' + d.box.support +
              ' 的幅度 ' + d.box.text : '') + '　|　滚轮可缩放';
+}
+
+// 右侧留白带：把「支撑位文字 + 绿色幅度框」画在绘图区外，不压行情。
+// graphic 用固定 id，缩放(dataZoom)/窗口变化时按 y 轴重新换算像素位置。
+function updateBand(){
+  var d = DATA[cur];
+  var x = chart.getWidth() - GR + 6;
+  var yTop = 48, yBot = chart.getHeight() - 46;
+  var sup = d.box ? d.box.value : ((d.levels && d.levels[0]) ? d.levels[0].value : null);
+  var py = (sup == null) ? null : chart.convertToPixel({yAxisIndex:0}, sup);
+  var els = [];
+  if (py != null && !isNaN(py)){
+    py = Math.max(yTop + 26, Math.min(yBot - 26, py));
+    els.push({id:'lvtxt', type:'text', left:x, top:py - 26, silent:true,
+      style:{text:'支撑位 ' + sup, fill:'#a371f7',
+             font:'bold 11px Consolas,"Microsoft YaHei",monospace'}});
+    if (d.box){
+      els.push({id:'boxrect', type:'rect', left:x, top:py + 4, silent:true,
+        shape:{width:60, height:22, r:3}, style:{fill:'#2da44e'}});
+      els.push({id:'boxtxt', type:'text', left:x + 8, top:py + 7, silent:true,
+        style:{text:d.box.text, fill:'#fff',
+               font:'bold 12px Consolas,monospace'}});
+    }
+  }
+  chart.setOption({graphic:els});   // 固定 id 合并；render 的 notMerge 已清空旧图元
 }
 
 var box = document.getElementById('symlist');
@@ -385,7 +416,8 @@ ids.forEach(function(id){
   box.appendChild(b);
 });
 render(cur);
-window.addEventListener('resize', function(){ chart.resize(); });
+chart.on('datazoom', updateBand);
+window.addEventListener('resize', function(){ chart.resize(); updateBand(); });
 </script></body></html>"""
 
 
