@@ -161,6 +161,37 @@ def _to_f(s):
         return 0.0
 
 
+def _tencent_realtime_bar(code, max_date):
+    """腾讯实时行情补一根「最新交易日K线」: 返回 (date, high, low) 或 None。
+    取实时接口给出的最新交易日(收盘后为确定值), 只要不晚于 max_date 且 high >= low > 0。
+    用于日线源 T+1 更新(国证官网)导致缺当日/最新交易日的场景; 调用方再用
+    bar[0] > 日线最后一天 过滤, 所以境外昨夜收盘、停牌旧数据都不会被误补。
+    不要求 == max_date: 跨零点或非交易日运行时, 最新交易日仍是上一交易日。"""
+    sym = _sym_tencent(code)
+    # 美股/英国的实时行情是昨夜收盘, 补进去只会污染, 直接跳过
+    if sym is None or code[:2] in ("us", "uk"):
+        return None
+    try:
+        r = requests.get("https://qt.gtimg.cn/q=" + sym,
+                         headers={**UA, "Referer": "https://gu.qq.com/"}, timeout=15)
+        r.encoding = "gbk"
+        for line in r.text.strip().split(";"):
+            if "~" not in line:
+                continue
+            f = line.split("~")
+            if len(f) < 35:
+                continue
+            d = _tencent_date(f[30])
+            if not _is_date(d) or d > max_date:
+                return None
+            high, low = _to_f(f[33]), _to_f(f[34])
+            if high >= low > 0:
+                return (d, high, low)
+    except Exception:
+        pass
+    return None
+
+
 def _csindex_batch(codes):
     """中证/国证官网（含 H 开头海外指数），返回 {code: Quote}。"""
     out = {}
@@ -386,14 +417,23 @@ def _low_after(rows, high_date, cur_low=None, cur_low_date=None):
 
 
 def fetch_window(code, start, end):
-    """按源链取 [start, end] 全量日线, 返回 (rows, src); 全部失败返回 (None, "")。"""
+    """按源链取 [start, end] 全量日线, 返回 (rows, src); 全部失败返回 (None, "")。
+    日线源 T+1 更新(如国证官网)导致缺当日时, 用腾讯实时补一根当日K线, 避免 as_of 停滞;
+    此时 src 追加 '+rt' 标记, 页面来源列显示本次实际用到的源。"""
     for sname in src_chain(code):
         sym = SYMBOL.get(sname, lambda c: None)(code)
         if sym is None:
             continue
         rows = _kline_for(sname, sym, start, end)
         if rows:
-            return _norm(rows), sname
+            norm, src = _norm(rows), sname
+            if norm and norm[-1][0] < end:
+                bar = _tencent_realtime_bar(code, end)
+                if bar and bar[0] > norm[-1][0]:
+                    norm.append(bar)
+                    norm.sort()
+                    src = sname + "+rt"
+            return norm, src
     return None, ""
 
 

@@ -5,6 +5,7 @@
 ------------------------------------------------------------------
 1. 行情: 国证指数网(深证系列全收益, 如 399606 创业板R) 增量抓取, 存 data/kline_<id>.csv
    —— 每天只补最近一段, 不全量重抓; CSV 增量追加, git diff 只有新增行。
+   国证官网 T+1 更新时, 用腾讯实时补一根当日K线(收盘后为确定值), 次日官方数据覆盖。
 2. 买卖点: 只维护 product/type/date(/amount/note); point 可留空, 由程序按当日收盘回填。
    date 必须命中交易日, 否则报错并不画点（不静默取邻近交易日）。
    已填 point 与行情不一致时, 以行情收盘画图并在页面提示。
@@ -16,6 +17,7 @@
 """
 import datetime as dt
 import json
+import re
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -27,6 +29,7 @@ DATA_DIR.mkdir(exist_ok=True)
 EPISODES_FILE = ROOT / "common" / "episodes.json"
 
 CNI_API = "http://hq.cnindex.com.cn/market/market/getIndexDailyDataWithDataFormat"
+TENCENT_RT = "https://qt.gtimg.cn/q="
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "Chrome/120.0 Safari/537.36")
 
@@ -104,6 +107,64 @@ def fetch_cnindex(code, start, end, retries=3):
     return None
 
 
+def tencent_symbol(code):
+    """国证纯代码 → 腾讯实时符号(需 sh/sz 前缀)。"""
+    c = str(code)
+    if c[:2] in ("sh", "sz", "hk", "us", "uk"):
+        return c
+    if c.startswith("399"):                 # 深证/国证指数
+        return "sz" + c
+    if c.startswith("000"):                 # 上证指数
+        return "sh" + c
+    if c[:2] in ("00", "15", "16", "30"):  # 深市股票/基金
+        return "sz" + c
+    return "sh" + c
+
+
+def fetch_tencent_today(code, max_date):
+    """腾讯实时补一根「最新交易日」K线: 返回 (date, open, high, low, close) 或 None。
+    取实时接口给出的最新交易日(收盘后为确定值), 只要不晚于 max_date 且 high >= low > 0;
+    调用方再用 bar[0] > 日线最后一天 过滤, 所以跨零点/非交易日运行、境外昨夜收盘、
+    停牌旧数据都不会被误补。"""
+    sym = tencent_symbol(code)
+    if not sym:
+        return None
+    try:
+        req = urllib.request.Request(
+            TENCENT_RT + sym,
+            headers={"User-Agent": UA, "Referer": "https://gu.qq.com/"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            text = resp.read().decode("gbk", "ignore")
+        for line in text.strip().split(";"):
+            if "~" not in line:
+                continue
+            f = line.split("~")
+            if len(f) < 35:
+                continue
+            raw = f[30].strip()
+            if len(raw) >= 8 and raw[:8].isdigit():        # 20261103161418
+                d = f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}"
+            else:                                          # 2026/11/03 15:57:33
+                m = re.match(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})", raw)
+                d = (f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+                     if m else "")
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", d) or d > max_date:
+                return None
+
+            def to_f(x):
+                try:
+                    return float(x)
+                except (TypeError, ValueError):
+                    return 0.0
+
+            o, h, lo, c = to_f(f[5]), to_f(f[33]), to_f(f[34]), to_f(f[3])
+            if h >= lo > 0 and c > 0:
+                return (d, o, h, lo, c)
+    except Exception as e:                  # noqa: BLE001
+        print(f"[WARN] 腾讯实时补当日失败：{type(e).__name__}: {str(e)[:60]}")
+    return None
+
+
 def read_csv(path):
     if not path.exists():
         return []
@@ -142,11 +203,22 @@ def load_quote(sym, today):
             merged[d] = (o, h, lo, c)
         rows = sorted((d, *v) for d, v in merged.items())
         write_csv(path, rows)
-        return rows, False
-    if old:
+        stale = False
+    elif old:
         print(f"[WARN] {sym['name']} 抓取失败，沿用 CSV 数据（截至 {old[-1][0]}）")
-        return old, True
-    return [], False
+        rows, stale = old, True
+    else:
+        return [], False
+    # 国证官网 T+1 更新: 日线最后一天早于今天时, 用腾讯实时补一根当日K线(收盘后为确定值)
+    if rows and rows[-1][0] < today:
+        bar = fetch_tencent_today(sym["code"], today)
+        if bar and bar[0] > rows[-1][0]:
+            print(f"[INFO] {sym['name']} 日线截至 {rows[-1][0]}，"
+                  f"补腾讯实时当日K线 {bar[0]}（收盘 {bar[4]}）")
+            rows = sorted(rows + [bar])
+            if not stale:
+                write_csv(path, rows)   # 落盘快照; 次日国证真实值自动覆盖
+    return rows, stale
 
 
 # ---------------------------------------------------------------------------
@@ -377,8 +449,8 @@ function render(id){
              ' 的幅度 ' + d.box.text : '') + '　|　滚轮可缩放';
 }
 
-// 右侧留白带：把「支撑位文字 + 绿色幅度框」画在绘图区外，不压行情。
-// graphic 用固定 id，缩放(dataZoom)/窗口变化时按 y 轴重新换算像素位置。
+// 右侧留白带：紫色文字贴在紫色虚线右端(与线同高)，绿色幅度框叠在紫色文字正上方。
+// 两者都在绘图区外，不压行情；graphic 用固定 id，缩放/窗口变化时按 y 轴重新换算像素。
 function updateBand(){
   var d = DATA[cur];
   var x = chart.getWidth() - GR + 6;
@@ -387,14 +459,17 @@ function updateBand(){
   var py = (sup == null) ? null : chart.convertToPixel({yAxisIndex:0}, sup);
   var els = [];
   if (py != null && !isNaN(py)){
-    py = Math.max(yTop + 26, Math.min(yBot - 26, py));
-    els.push({id:'lvtxt', type:'text', left:x, top:py - 26, silent:true,
+    // 绿框最高点在 py-33，钳位保证绿框不越出绘图区顶部、文字不越出底部
+    py = Math.max(yTop + 36, Math.min(yBot - 10, py));
+    var txtTop = py - 7;                 // 紫色文字垂直居中于紫色虚线
+    var boxTop = txtTop - 4 - 22;        // 绿框叠在紫色文字上方(间距 4px)
+    els.push({id:'lvtxt', type:'text', left:x, top:txtTop, silent:true,
       style:{text:'支撑位 ' + sup, fill:'#a371f7',
              font:'bold 11px Consolas,"Microsoft YaHei",monospace'}});
     if (d.box){
-      els.push({id:'boxrect', type:'rect', left:x, top:py + 4, silent:true,
+      els.push({id:'boxrect', type:'rect', left:x, top:boxTop, silent:true,
         shape:{width:60, height:22, r:3}, style:{fill:'#2da44e'}});
-      els.push({id:'boxtxt', type:'text', left:x + 8, top:py + 7, silent:true,
+      els.push({id:'boxtxt', type:'text', left:x + 8, top:boxTop + 3, silent:true,
         style:{text:d.box.text, fill:'#fff',
                font:'bold 12px Consolas,monospace'}});
     }
