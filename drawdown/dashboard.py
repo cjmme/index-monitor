@@ -13,7 +13,8 @@ from pathlib import Path
 BASE = Path(__file__).parent
 
 
-SRC_CN = {"tencent": "腾讯", "csindex": "中证官网", "sina_hk": "新浪",
+SRC_CN = {"tencent": "腾讯", "csindex": "中证官网", "cnindex": "国证官网",
+          "eastmoney": "东财", "sina_hk": "新浪",
           "nikkei": "日经官网", "yahoo": "Yahoo", "ytd": "—"}
 
 
@@ -39,6 +40,13 @@ def _load_state():
 
 
 
+def _is_date(d):
+    """是否为合法 YYYY-MM-DD（腾讯部分市场返回的日期曾出现 2026--1-0- 这类脏值）。"""
+    d = str(d or "")
+    return len(d) == 10 and d[4] == "-" and d[7] == "-" and d[:4].isdigit() \
+        and d[5:7].isdigit() and d[8:].isdigit()
+
+
 def update_snapshot(rows, state, mon=None):
 
     """把今日收盘写进 state['last_close']；用盘中最低判定今日是否创监控以来新低。
@@ -62,8 +70,9 @@ def update_snapshot(rows, state, mon=None):
         k = f"{ep['idx']}@{ep['peak_date']}"
 
         if r.get("close") is not None:
-
-            last_close[k] = {"v": r["close"], "d": r.get("date") or today}
+            d = r.get("date") or ""
+            last_close[k] = {"v": r["close"],
+                             "d": d if _is_date(d) else today}   # 日期异常不落库
 
         info = (mon or {}).get(ep["code"])
 
@@ -130,7 +139,7 @@ def build_dashboard_html(rows, thresholds, new_low, today):
             lc = last_close.get(k)
             if lc:
                 r["close"] = lc["v"]
-                stale_date = lc.get("d", "")
+                stale_date = lc.get("d", "") if _is_date(lc.get("d", "")) else ""
                 stale = True
             else:
                 trs.append(

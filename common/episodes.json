@@ -121,7 +121,7 @@
   {
    "idx": "中证2000",
    "code": "932000",
-   "src": "csindex",
+   "src": "eastmoney",
    "peak_date": "2015-06-12",
    "peak": 4368,
    "yr": "2015",
@@ -133,8 +133,8 @@
   },
   {
    "idx": "红利",
-   "code": "000922",
-   "src": "csindex",
+   "code": "sh000922",
+   "src": "tencent",
    "peak_date": "2007-10-16",
    "peak": 5702,
    "yr": "2007",
@@ -146,8 +146,8 @@
   },
   {
    "idx": "红利",
-   "code": "000922",
-   "src": "csindex",
+   "code": "sh000922",
+   "src": "tencent",
    "peak_date": "2009-08-04",
    "peak": 3830,
    "yr": "2009",
@@ -159,8 +159,8 @@
   },
   {
    "idx": "红利",
-   "code": "000922",
-   "src": "csindex",
+   "code": "sh000922",
+   "src": "tencent",
    "peak_date": "2015-06-15",
    "peak": 6267,
    "yr": "2015",
@@ -172,8 +172,8 @@
   },
   {
    "idx": "红利",
-   "code": "000922",
-   "src": "csindex",
+   "code": "sh000922",
+   "src": "tencent",
    "peak_date": "2018-01-29",
    "peak": 5223,
    "yr": "2018",
@@ -186,7 +186,7 @@
   {
    "idx": "红利全收益",
    "code": "H00922",
-   "src": "csindex",
+   "src": "eastmoney",
    "peak_date": "2007-10-16",
    "peak": 6133,
    "yr": "2007",
@@ -342,7 +342,7 @@
   {
    "idx": "光伏产业",
    "code": "931151",
-   "src": "csindex",
+   "src": "eastmoney",
    "peak_date": "2021-08-30",
    "peak": 5988,
    "yr": "2021",
@@ -485,7 +485,7 @@
   {
    "idx": "中证旅游",
    "code": "930633",
-   "src": "csindex",
+   "src": "eastmoney",
    "peak_date": "2015-06-12",
    "peak": 7271,
    "yr": "2015",
@@ -640,7 +640,7 @@
   },
   {
    "idx": "恒生医疗",
-   "code": "rt_hkHSHCI",
+   "code": "hkHSHCI",
    "src": "sina_hk",
    "peak_date": "2021-02-18",
    "peak": 8396,
@@ -654,7 +654,7 @@
   {
    "idx": "中概互联",
    "code": "H30533",
-   "src": "csindex",
+   "src": "eastmoney",
    "peak_date": "2021-02-16",
    "peak": 17074,
    "yr": "2021",
@@ -694,7 +694,7 @@
   {
    "idx": "台湾加权",
    "code": "^TWII",
-   "src": "yahoo",
+   "src": "eastmoney",
    "peak_date": "1990-02-12",
    "peak": 12495,
    "yr": "1990",
@@ -720,7 +720,7 @@
   {
    "idx": "韩综",
    "code": "^KS11",
-   "src": "yahoo",
+   "src": "eastmoney",
    "peak_date": "1994-11-09",
    "peak": 1146,
    "yr": "1994",
@@ -733,7 +733,7 @@
   {
    "idx": "韩综",
    "code": "^KS11",
-   "src": "yahoo",
+   "src": "eastmoney",
    "peak_date": "2007-11-01",
    "peak": 2085,
    "yr": "2007",
@@ -746,7 +746,7 @@
   {
    "idx": "德国DAX",
    "code": "^GDAXI",
-   "src": "yahoo",
+   "src": "eastmoney",
    "peak_date": "2000-03-24",
    "peak": 8136,
    "yr": "2000",
@@ -759,7 +759,7 @@
   {
    "idx": "英国富时100",
    "code": "ukUKX",
-   "src": "tencent",
+   "src": "yahoo",
    "peak_date": "1999-05-04",
    "peak": 6664,
    "yr": "1999",
@@ -772,7 +772,7 @@
   {
    "idx": "法国CAC40",
    "code": "^FCHI",
-   "src": "yahoo",
+   "src": "eastmoney",
    "peak_date": "2000-09-04",
    "peak": 6945,
    "yr": "2000",

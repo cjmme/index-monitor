@@ -19,6 +19,96 @@ DATA_DIR = Path(__file__).parent / "data"
 DATA_DIR.mkdir(exist_ok=True)
 
 
+# ---------------------------------------------------------------- 数据源路由
+# 唯一真相源: common/sources.json 的 routes = {规范code: 有序源链}
+# code 统一「市场前缀+代码」(sh/sz/hk/us/uk); 各源用 SYMBOL[src] 适配器转成自己的符号,
+# 返回 None 表示该源不支持此代码 -> 不发无效请求。
+SOURCES_FILE = Path(__file__).parent.parent / "common" / "sources.json"
+
+
+def _load_routes():
+    try:
+        return json.loads(SOURCES_FILE.read_text(encoding="utf-8"))["routes"]
+    except Exception:
+        return {}
+
+
+ROUTES = _load_routes()
+
+
+def src_chain(code):
+    """该代码的源链(按序尝试)。未登记的代码按格式推断, 避免新加品种漏登记即取不到数。"""
+    ch = ROUTES.get(code)
+    if ch:
+        return ch
+    if code == "N225":
+        return ["nikkei"]
+    if code.startswith("^") or "=" in code:
+        return ["yahoo"]
+    if code[:2] in ("sh", "sz", "hk", "us", "uk"):
+        return ["tencent", "csindex", "cnindex", "eastmoney", "yahoo"]
+    return ["csindex", "eastmoney", "yahoo"]
+
+
+# 深证/国证原生指数: 中证官网不收录(实测返回空)
+CSI_NOT_LISTED = {"399006", "399106", "399393", "399395", "399606", "162411"}
+
+
+def _sym_tencent(code):
+    """腾讯: 认 sh/sz/hk/us/uk 前缀。"""
+    return code if code[:2] in ("sh", "sz", "hk", "us", "uk") else None
+
+
+def _sym_csindex(code):
+    """中证官网: 去掉 sh/sz 前缀; 不收录深证/国证系列与境外品种。"""
+    c = code[2:] if code[:2] in ("sh", "sz") else code
+    if code[:2] in ("hk", "us", "uk") or code.startswith("^") or "=" in code:
+        return None
+    if c in CSI_NOT_LISTED:
+        return None
+    return c if (c.isdigit() or c[:1] == "H") else None
+
+
+def _sym_cnindex(code):
+    """国证指数网: 只覆盖深证/国证系列(399xxx)。"""
+    c = code[2:] if code[:2] in ("sh", "sz") else code
+    return c if c.startswith("399") else None
+
+
+def _sym_eastmoney(code):
+    return EM_SECID.get(code)
+
+
+def _sym_yahoo(code):
+    return YAHOO_CODE_MAP.get(code, code)
+
+
+def _sym_nikkei(code):
+    return "N225" if code == "N225" else None
+
+
+def _sym_sina_hk(code):
+    return "rt_hk" + code[2:] if code.startswith("hk") else None
+
+
+SYMBOL = {"tencent": _sym_tencent, "csindex": _sym_csindex,
+          "cnindex": _sym_cnindex, "eastmoney": _sym_eastmoney,
+          "yahoo": _sym_yahoo, "nikkei": _sym_nikkei,
+          "sina_hk": _sym_sina_hk}
+
+
+def _tencent_date(raw):
+    """腾讯 f[30] 日期格式混杂, 统一成 YYYY-MM-DD:
+    A股 '20261103161200' / 港股 '2026/11/03 15:57:33' / 美股 '2026-11-02 16:50:59'。"""
+    s = (raw or "").strip()
+    if len(s) >= 8 and s[:8].isdigit():
+        return f"{s[:4]}-{s[4:6]}-{s[6:8]}"
+    m = re.match(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})", s)
+    if m:
+        return f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+    return ""
+
+
 class Quote:
     __slots__ = ("code", "name", "close", "date", "ok", "err")
 
@@ -29,9 +119,16 @@ class Quote:
 
 def _tencent_batch(codes):
     """腾讯实时行情，返回 {code: Quote}。f[3]=现价 f[4]=昨收，收盘后用 f[3]。"""
-    out = {}
-    for chunk_start in range(0, len(codes), 40):
-        chunk = codes[chunk_start:chunk_start + 40]
+    out, sym2code, use = {}, {}, []
+    for c in codes:                       # 腾讯不认的代码: 不做无效请求
+        sym = SYMBOL["tencent"](c)
+        if sym is None:
+            out[c] = Quote(c, ok=False, err="腾讯不支持该代码")
+        else:
+            sym2code[sym] = c
+            use.append(sym)
+    for chunk_start in range(0, len(use), 40):
+        chunk = use[chunk_start:chunk_start + 40]
         try:
             r = requests.get("https://qt.gtimg.cn/q=" + ",".join(chunk),
                              headers={**UA, "Referer": "https://gu.qq.com/"}, timeout=15)
@@ -40,18 +137,19 @@ def _tencent_batch(codes):
                 line = line.strip()
                 if "v_" not in line or "~" not in line:
                     continue
-                code = line.split("=", 1)[0].strip()[2:]
+                sym = line.split("=", 1)[0].strip()[2:]
+                code = sym2code.get(sym, sym)
                 f = line.split("~")
                 cur = _to_f(f[3]) if len(f) > 3 else 0
                 prev = _to_f(f[4]) if len(f) > 4 else 0
                 close = cur if cur > 0 else prev
-                date = f[30][:8] if len(f) > 30 and f[30] else ""
-                date = f"{date[:4]}-{date[4:6]}-{date[6:]}" if len(date) == 8 else ""
+                date = _tencent_date(f[30]) if len(f) > 30 else ""
                 out[code] = Quote(code, f[1], close, date, ok=close > 0,
                                   err="" if close > 0 else "无有效价格")
         except Exception as e:
-            for c in chunk:
-                out[c] = Quote(c, ok=False, err=str(e)[:60])
+            for s in chunk:
+                out[sym2code.get(s, s)] = Quote(sym2code.get(s, s), ok=False,
+                                                err=str(e)[:60])
         time.sleep(0.3)
     return out
 
@@ -96,17 +194,23 @@ def _csindex_batch(codes):
     """中证/国证官网（含 H 开头海外指数），返回 {code: Quote}。"""
     out = {}
     h = {**UA, "Referer": "https://www.csindex.com.cn/"}
+    end = dt_date.today().isoformat().replace("-", "")
+    start = (dt_date.today() - datetime.timedelta(days=400)).isoformat().replace("-", "")
     for code in codes:
+        csi = SYMBOL["csindex"](code)      # 中证官网只认去前缀的纯代码
+        if csi is None:                    # 非中证收录: 不做无效请求
+            out[code] = Quote(code, ok=False, err="非中证官网代码")
+            continue
         got = None
         for attempt in range(2):  # 官网偶发限流, 重试一次
             try:
                 u = (f"https://www.csindex.com.cn/csindex-home/perf/index-perf"
-                     f"?indexCode={code}&startDate=20251001&endDate=20261231")
+                     f"?indexCode={csi}&startDate={start}&endDate={end}")
                 d = requests.get(u, headers=h, timeout=15).json().get("data") or []
                 if d:
                     last = d[-1]
                     got = Quote(code, last.get("indexNameCn", ""), last["close"],
-                                last["tradeDate"])
+                                _iso(last["tradeDate"]))
                     break
                 got = got or Quote(code, ok=False, err="官网无数据")
             except Exception as e:
@@ -119,19 +223,29 @@ def _csindex_batch(codes):
 
 def _sina_hk_batch(codes):
     """新浪港股指数（rt_hkXXXX），返回 {code: Quote}。"""
-    out = {}
+    out, sym2code, use = {}, {}, []
+    for c in codes:
+        sym = SYMBOL["sina_hk"](c)
+        if sym is None:
+            out[c] = Quote(c, ok=False, err="新浪不支持该代码")
+        else:
+            sym2code[sym] = c
+            use.append(sym)
+    if not use:
+        return out
     h = {**UA, "Referer": "https://finance.sina.com.cn"}
     try:
-        r = requests.get("https://hq.sinajs.cn/list=" + ",".join(codes), headers=h, timeout=15)
+        r = requests.get("https://hq.sinajs.cn/list=" + ",".join(use), headers=h, timeout=15)
         r.encoding = "gbk"
         for line in r.text.strip().splitlines():
             m = re.match(r'var hq_str_(\w+)="([^"]*)"', line.strip())
             if not m:
                 continue
-            code, body = m.group(1), m.group(2).split(",")
+            sym, body = m.group(1), m.group(2).split(",")
             if len(body) > 6:
                 close = _to_f(body[6]) or _to_f(body[3])
-                out[code] = Quote(code, body[1], close, body[-3].replace("/", "-"),
+                code = sym2code.get(sym, sym)
+                out[code] = Quote(code, body[1], close, _tencent_date(body[-3]),
                                   ok=close > 0, err="" if close > 0 else "无有效价格")
         for c in codes:
             out.setdefault(c, Quote(c, ok=False, err="新浪无返回"))
@@ -185,25 +299,55 @@ def _yahoo_close(code):
     return Quote(code, ok=False, err=last_err)
 
 
-def fetch_quotes(episodes):
-    """按数据源分组批量抓取，返回 {code: Quote}。"""
-    groups = {}
-    for ep in episodes:
-        groups.setdefault(ep["src"], []).append(ep["code"])
-
-    quotes = {}
-    if "tencent" in groups:
-        quotes.update(_tencent_batch(sorted(set(groups["tencent"]))))
-    if "csindex" in groups:
-        quotes.update(_csindex_batch(sorted(set(groups["csindex"]))))
-    if "sina_hk" in groups:
-        quotes.update(_sina_hk_batch(sorted(set(groups["sina_hk"]))))
-    if "nikkei" in groups:
-        quotes["N225"] = _nikkei_close("N225")
-    if "yahoo" in groups:
-        for code in sorted(set(groups["yahoo"])):
-            quotes[code] = _yahoo_close(code)
+def _batch_by_src(src, codes):
+    """按单个源批量取今日点位, 返回 {规范code: Quote}（输入输出的 key 都是规范 code）。"""
+    if src == "tencent":
+        return _tencent_batch(codes)
+    if src == "csindex":
+        return _csindex_batch(codes)
+    if src == "sina_hk":
+        return _sina_hk_batch(codes)
+    out = {}
+    for c in codes:
+        sym = SYMBOL[src](c)
+        if sym is None:                    # 该源不支持: 不发无效请求
+            out[c] = Quote(c, ok=False, err=f"{src} 不支持该代码")
+            continue
+        if src == "nikkei":
+            out[c] = _nikkei_close(c)
+        elif src == "yahoo":
+            out[c] = _yahoo_close(sym)
             time.sleep(0.5)
+    return out
+
+
+def fetch_quotes(episodes):
+    """按 common/sources.json 的源链逐层取今日点位, 返回 {规范code: Quote}。
+    先按主源批量取; 只有失败的才用下一级备用源补, 不再每个源都试一遍。"""
+    codes = list(dict.fromkeys(ep["code"] for ep in episodes))
+    quotes, pending = {}, list(codes)
+    for depth in range(4):
+        if not pending:
+            break
+        groups = {}
+        for c in pending:
+            ch = src_chain(c)
+            if depth < len(ch):
+                groups.setdefault(ch[depth], []).append(c)
+        if not groups:
+            break
+        nxt = []
+        for src, cs in groups.items():
+            got = _batch_by_src(src, sorted(cs))
+            for c in cs:
+                q = got.get(c)
+                if q and q.ok:
+                    quotes[c] = q
+                else:
+                    nxt.append(c)
+        pending = nxt
+    for c in codes:
+        quotes.setdefault(c, Quote(c, ok=False, err="无可用数据源"))
     return quotes
 
 
@@ -211,7 +355,7 @@ TENCENT_KLINE_HOST = "https://ifzq.gtimg.cn/appstock/app/fqkline/get"
 # 腾讯K线的代码映射(实时行情与K线接口符号不同)
 TENCENT_KLINE_MAP = {"usDJI": "us.DJI", "usINX": "us.INX", "usIXIC": "us.IXIC",
                      "usKWEB": "usKWEB.AM", "ukUKX": "uk.UKX"}
-YAHOO_CODE_MAP = {"rt_hkHSHCI": "^HSHCI", "ukUKX": "^FTSE"}
+YAHOO_CODE_MAP = {"hkHSHCI": "^HSHCI", "ukUKX": "^FTSE"}
 
 
 def _iso(d):
@@ -246,11 +390,44 @@ def _csindex_ytd(code, start, end):
                  f"?indexCode={code}&startDate={s}&endDate={e}")
             d = requests.get(u, headers={**UA, "Referer": "https://www.csindex.com.cn/"},
                              timeout=15).json().get("data") or []
-            rows = [(r["tradeDate"], float(r.get("high") or r["close"]),
+            rows = [(_iso(r["tradeDate"]), float(r.get("high") or r["close"]),
                      float(r.get("low") or r["close"])) for r in d if r.get("tradeDate")]
             if rows:
                 rows.sort()
                 return rows
+        except Exception:
+            pass
+        time.sleep(0.5)
+    return None
+
+
+def _cnindex_ytd(code, start, end):
+    """国证指数网(hq.cnindex.com.cn)区间日线: 覆盖深证/国证系列(399xxx, 全收益 R 后缀)。
+    腾讯K线对部分深证全收益取不到时的兜底。返回 [(date, high, low)] 升序。"""
+    for attempt in range(2):
+        try:
+            r = requests.get(
+                "http://hq.cnindex.com.cn/market/market/getIndexDailyDataWithDataFormat",
+                params={"indexCode": code, "startDate": start, "endDate": end,
+                        "frequency": "day"},
+                headers={**UA, "Accept": "application/json"}, timeout=30)
+            d = r.json().get("data") or {}
+            items, rows = d.get("item") or [], d.get("data") or []
+            if not items or not rows:
+                return None
+            ix = {n: i for i, n in enumerate(items)}
+            if "high" not in ix or "low" not in ix:
+                return None
+            out = []
+            for x in rows:
+                try:
+                    out.append((str(x[ix["timestamp"]])[:10],
+                                float(x[ix["high"]]), float(x[ix["low"]])))
+                except (TypeError, ValueError, IndexError):
+                    continue
+            if out:
+                out.sort()
+                return out
         except Exception:
             pass
         time.sleep(0.5)
@@ -334,13 +511,13 @@ def _yahoo_ytd(code, start, end):
 
 EM_SECID = {"931151": "2.931151", "930633": "2.930633", "932000": "2.932000",
             "H00922": "2.H00922", "H30533": "2.H30533", "H30470": "2.H30470",
-            "rt_hkHSHCI": "100.HSHCI", "^TWII": "100.TWII", "^KS11": "100.KS11",
+            "hkHSHCI": "100.HSHCI", "^TWII": "100.TWII", "^KS11": "100.KS11",
             "^GDAXI": "100.GDAXI", "^FCHI": "100.FCHI", "^HSHCI": "100.HSHCI"}
 
 
-def _eastmoney_ytd(code, start, end):
-    """东方财富K线: 覆盖中证9xxxxx/Hxxxxx、港股指数、全球指数(部分网络限流)。"""
-    secid = EM_SECID.get(code)
+def _eastmoney_ytd(secid, start, end):
+    """东方财富K线: 覆盖中证9xxxxx/Hxxxxx、港股指数、全球指数(部分网络限流)。
+    传入的 secid 由 EM_SECID 映射得到（SYMBOL['eastmoney'] 已完成适配）。"""
     if not secid:
         return None
     try:
@@ -361,41 +538,74 @@ def _eastmoney_ytd(code, start, end):
     return None
 
 
-def monitor_window(code, src, start, end, today=None):
+def _kline_for(sname, sym, start, end):
+    """按源名取区间K线, 返回 [(date, high, low)] 升序; 取不到返回 None。
+    传入的 sym 已是该源所需的符号（由 SYMBOL[sname] 适配）。"""
+    if sname == "nikkei":
+        return _nikkei_range(start, end)
+    if sname == "tencent":
+        return _tencent_ytd_retry(sym, start, end)
+    if sname == "csindex":
+        return _csindex_ytd(sym, start, end)
+    if sname == "cnindex":
+        return _cnindex_ytd(sym, start, end)
+    if sname == "eastmoney":
+        return _eastmoney_ytd(sym, start, end)
+    if sname == "yahoo":
+        return _yahoo_ytd(sym, start, end)
+    return None
+
+
+def monitor_window(code, start, end, today=None):
     """取 [start, end] 区间数据。返回 (hit, src, today_low)
-    hit = (最高, 最高日期, 其后最低, 最低日期), 计算时排除今日未收盘K线;
+    hit = (最高, 最高日期, 其后最低, 最低日期);
     today_low = 今日那根K线的盘中最低(若已收盘则是确定的值), 用于"今日创新低"判定。
-    数据链: 中证官网 → 腾讯K线 → 日经CSV → 东财 → Yahoo兜底。"""
+    源链取自 common/sources.json: 按序尝试, 第一个取到数据的即采用;
+    不支持该代码的源由 SYMBOL 适配器判定为 None, 直接跳过(不发无效请求)。"""
     today = today or end
-    if src == "nikkei":
-        rows = _nikkei_range(start, end)
+    intraday = _is_intraday(today, code)      # 只有盘中运行才排除今日未收盘K线
+    for sname in src_chain(code):
+        sym = SYMBOL.get(sname, lambda c: None)(code)
+        if sym is None:
+            continue
+        rows = _kline_for(sname, sym, start, end)
         if rows:
-            return _pack(rows, end, today), "nikkei", _today_low(rows, today)
-    if code[:2] in ("sh", "sz"):
-        csi_code, tx_code = code[2:], code
-    else:
-        csi_code = code
-        tx_code = ("sz" if code.startswith("39") else "sh") + code if code.isdigit() else code
-    for fn, sname in ((lambda: _csindex_ytd(csi_code, start, end), "csindex"),
-                      (lambda: _tencent_ytd_retry(tx_code, start, end), "tencent"),
-                      (lambda: _eastmoney_ytd(code, start, end), "eastmoney"),
-                      (lambda: _yahoo_ytd(YAHOO_CODE_MAP.get(code, code), start, end), "yahoo")):
-        rows = fn()
-        if rows:
-            return _pack(rows, end, today), sname, _today_low(rows, today)
+            return _pack(rows, end, today, intraday), sname, _today_low(rows, today)
     return None, "", None
 
 
 def _today_low(rows, today):
-    vals = [l for d, h, l in rows if d == today]
+    vals = [l for d, h, l in rows if _iso(d) == today]
     return min(vals) if vals else None
 
 
-def _pack(rows, end, today):
-    hit = _after_high_low([r for r in rows if r[0] < today], exclude_today=None)
-    if hit is None:                       # 区间内全是今天: 直接用今天这根
-        hit = _after_high_low(rows, exclude_today=None)
-    return hit
+def _market_close_hour(code):
+    """该市场在北京时间几点收盘(收盘后今日这根K线才算完整)。"""
+    if code.startswith("hk"):                             # 港股 16:00
+        return 16
+    if code.startswith("us") or code.startswith("^"):     # 美股/欧洲: 北京白天跑时
+        return 0                                          # 其"今日"K线是昨夜已收盘的
+    return 15                                             # A股 / 日经 15:00
+
+
+def _is_intraday(today, code, now=None):
+    """今日K线是否可能尚未收盘。只有盘中运行才需要排除它。"""
+    now = now or datetime.datetime.now()
+    if now.date().isoformat() != today:
+        return False          # 跨零点运行: 数据里根本没有"今日"这根, 排除无意义
+    return now.hour < _market_close_hour(code)
+
+
+def _pack(rows, end, today, intraday=False):
+    """算区间最高及其后的最低。
+    intraday=True(盘中未收盘): 排除今日那根未收盘K线, 避免盘中瞬时低点被写成历史最低;
+    intraday=False(收盘后运行): 今日K线已完整, 正常参与计算。"""
+    rows = [(_iso(r[0]), r[1], r[2]) for r in rows]   # 二次保险: 中证原为 20261027
+    use = [r for r in rows if r[0] < today] if intraday else rows
+    if not use:
+        print(f"  ⚠️ _pack: 过滤后为空(共 {len(rows)} 行, intraday={intraday}), 回退用全量")
+        use = rows
+    return _after_high_low(use)
 
 
 def monitor_highs(episodes, state, today=None, rebuild=False,
@@ -430,7 +640,7 @@ def monitor_highs(episodes, state, today=None, rebuild=False,
         if time.time() > deadline and c:
             out[code] = c
             continue
-        hit, src, tlow = monitor_window(code, ep.get("src"), fetch_from, today, today=today)
+        hit, src, tlow = monitor_window(code, fetch_from, today, today=today)
         if hit is None:
             if c:                       # 抓取失败: 沿用缓存并保留原 last_checked
                 out[code] = c

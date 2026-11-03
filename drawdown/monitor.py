@@ -250,7 +250,7 @@ def main():
         except (ValueError, KeyError):
             days = 0
         ytd_eps.append({"idx": info["idx"], "code": code,
-                        "src": src_by_code.get(code, info.get("src")),
+                        "src": info.get("src") or src_by_code.get(code),
                         "peak_date": info["high_date"], "peak": info["high"],
                         "low": info["low"], "low_date": info["low_date"],
                         "days": days, "yr": info["high_date"][:4],
