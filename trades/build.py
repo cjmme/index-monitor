@@ -3,21 +3,24 @@
 
 流程
 ------------------------------------------------------------------
-1. 行情: 国证指数网(深证系列全收益, 如 399606 创业板R) 增量抓取, 存 data/kline_<id>.csv
-   —— 每天只补最近一段, 不全量重抓; CSV 增量追加, git diff 只有新增行。
-   国证官网 T+1 更新时, 用腾讯实时补一根当日K线(收盘后为确定值), 次日官方数据覆盖。
+1. 行情: 按 config.json 的 src 选择适配器, 增量抓取存 data/kline_<id>.csv
+   - cnindex  国证指数网, 覆盖 399xxx 全收益(如 399606 创业板R); T+1 时用腾讯实时补当日
+   - csindex  中证官网, 覆盖 000905/000300/000510/930955/399989, 返回完整 OHLC
+   - sge      上海黄金交易所 Au(T+D), 返回 [开,收,低,高] 需重排
 2. 买卖点: 只维护 product/type/date(/amount/note); point 可留空, 由程序按当日收盘回填。
    date 必须命中交易日, 否则报错并不画点（不静默取邻近交易日）。
-   已填 point 与行情不一致时, 以行情收盘画图并在页面提示。
-3. 距支撑位跌幅: (最新收盘 - 支撑位) ÷ 最新收盘 × 100%, 保留 1 位小数,
-   显示在绘图区右侧留白带的绿色方块内(不压行情)。
-4. 页面: 浅色主题 ECharts —— 收盘折线 + 买卖圆点(红买/绿卖) + 支撑位紫色虚线贯穿
-   + 最高/最低标注(取自 common/episodes.json) + 历史轮回撤幅度蓝色框(最低点左侧)
-   + 右侧留白带内的绿色方块与支撑位文字。
+3. 点位: levels[].value(+value2) 支持单点与区间; support=紫(支撑/买入),
+   resistance=橙(压力/减仓); 区间画双边界线 + 淡色带。绿框取第一条 support
+   计算 (最新收盘 - 该位) ÷ 最新收盘 × 100%。
+4. 页面: 浅色主题 ECharts, 左侧品种按钮切换 —— 收盘折线 + 买卖圆点(红买/绿卖)
+   + 点位虚线/区间带 + 最高最低标注(取自 common/episodes.json)
+   + 历史轮回撤蓝框 + 右侧留白带内的各点位标签与绿色幅度框(均不压行情)。
 """
 import datetime as dt
 import json
+import os
 import re
+import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -29,14 +32,17 @@ DATA_DIR.mkdir(exist_ok=True)
 EPISODES_FILE = ROOT / "common" / "episodes.json"
 
 CNI_API = "http://hq.cnindex.com.cn/market/market/getIndexDailyDataWithDataFormat"
+CSI_API = "https://www.csindex.com.cn/csindex-home/perf/index-perf"
+SGE_API = "https://www.sge.com.cn/graph/Dailyhq"
 TENCENT_RT = "https://qt.gtimg.cn/q="
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "Chrome/120.0 Safari/537.36")
 
 # 点位类型 → 默认样式（levels 里可显式覆盖）
+# support = 下方的支撑/买入位；resistance = 上方的压力/减仓位
 LEVEL_STYLE = {
-    "support":    {"color": "#a371f7", "style": "dashed"},   # 支撑位：紫色虚线
-    "resistance": {"color": "#a371f7", "style": "dashed"},   # 压力位：紫色虚线
+    "support":    {"color": "#a371f7", "style": "dashed", "band": "rgba(163,113,247,0.08)"},
+    "resistance": {"color": "#e3852b", "style": "dashed", "band": "rgba(227,133,43,0.08)"},
 }
 
 
@@ -105,6 +111,134 @@ def fetch_cnindex(code, start, end, retries=3):
             print(f"[RETRY] {code} 第 {attempt + 1} 次失败：{type(e).__name__}: {str(e)[:80]}")
     print(f"[ERROR] {code} 行情抓取失败：{last_err}")
     return None
+
+
+def _csindex_seg(code, start, end, retries=4):
+    """中证官网单段请求（<=3 年），返回 [(date, o, h, l, c)]。失败返回 None。"""
+    url = f"{CSI_API}?{urllib.parse.urlencode({'indexCode': code, 'startDate': start.replace('-', ''), 'endDate': end.replace('-', '')})}"
+    last_err = None
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": UA, "Accept": "application/json",
+                              "Referer": "https://www.csindex.com.cn/"})
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                payload = json.loads(resp.read().decode("utf-8", "ignore"))
+            rows = []
+            for r in payload.get("data") or []:
+                # 官网 tradeDate 形如 20261103（无横杠），需归一成 ISO
+                raw = str(r.get("tradeDate") or "")
+                d = (f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}"
+                     if len(raw) >= 8 and raw[:8].isdigit() else raw[:10])
+                if not re.match(r"^\d{4}-\d{2}-\d{2}$", d) or not (start <= d <= end):
+                    continue
+                try:
+                    o, h, lo, c = (float(r["open"]), float(r["high"]),
+                                   float(r["low"]), float(r["close"]))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if h >= lo > 0 and c > 0:
+                    rows.append((d, o, h, lo, c))
+            if rows:
+                rows.sort()
+                return rows
+            last_err = RuntimeError("接口返回空数据")
+        except Exception as e:                    # noqa: BLE001
+            last_err = e
+            print(f"[RETRY] {code} 中证官网 {start[:4]} 段第 {attempt + 1} 次失败："
+                  f"{type(e).__name__}: {str(e)[:60]}")
+        time.sleep(1 + attempt)
+    print(f"[WARN] {code} 中证官网段 {start}~{end} 失败：{last_err}")
+    return None
+
+
+def fetch_csindex(code, start, end):
+    """中证官网区间日线：返回 [(date, open, high, low, close)] 升序。失败返回 None。
+    官网对十几年超长区间返回 403 WAF 拦截页，故按约 3 年一段抓取后合并去重。
+    增量（几十天）时只有一段，请求量与原来相同。"""
+    a, b = dt.date.fromisoformat(start), dt.date.fromisoformat(end)
+    merged, failed = {}, 0
+    cur = a
+    while cur <= b:
+        nxt = min(cur + dt.timedelta(days=1095), b)
+        rows = _csindex_seg(code, cur.isoformat(), nxt.isoformat())
+        if rows is None:
+            # 整段失败(偶发 WAF 拦截/限流)：按自然年再拆一次，尽量补齐历史
+            for yy in range(cur.year, nxt.year + 1):
+                s0 = max(cur, dt.date(yy, 1, 1))
+                e0 = min(nxt, dt.date(yy, 12, 31))
+                if s0 > e0:
+                    continue
+                sub = _csindex_seg(code, s0.isoformat(), e0.isoformat())
+                if sub is None:
+                    failed += 1
+                else:
+                    for d, o, h, lo, c in sub:
+                        merged[d] = (o, h, lo, c)
+                time.sleep(0.6)
+        else:
+            for d, o, h, lo, c in rows:
+                merged[d] = (o, h, lo, c)
+        cur = nxt + dt.timedelta(days=1)
+        if cur <= b:
+            time.sleep(0.6)
+    if failed:
+        print(f"[WARN] {code} 中证官网 {failed} 段未取到，已用其余 {len(merged)} 个交易日")
+    if not merged:
+        print(f"[ERROR] {code} 中证官网抓取失败：全部段无数据")
+        return None
+    return sorted((d, *v) for d, v in merged.items())
+
+
+def fetch_sge(code, start, end, retries=3):
+    """上金所官方日线：返回 [(date, open, high, low, close)] 升序。失败返回 None。
+    接口返回 time=[[日期, 开, 收, 低, 高], ...]，需重排为内部 OHLC；
+    夜盘归属次日，故严格按 end(=今天) 截断，避免画出未来日期。"""
+    last_err = None
+    body = urllib.parse.urlencode({"instid": code}).encode()
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(
+                SGE_API, data=body,
+                headers={"User-Agent": UA, "Referer": "https://www.sge.com.cn/",
+                         "X-Requested-With": "XMLHttpRequest"})
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                payload = json.loads(resp.read().decode("utf-8", "ignore"))
+            rows = []
+            for x in payload.get("time") or []:
+                if len(x) < 5:
+                    continue
+                d = str(x[0])[:10]
+                if not re.match(r"^\d{4}-\d{2}-\d{2}$", d) or not (start <= d <= end):
+                    continue
+                try:
+                    o, c, lo, h = (float(x[1]), float(x[2]),
+                                   float(x[3]), float(x[4]))
+                except (TypeError, ValueError):
+                    continue
+                if h >= lo > 0 and o > 0 and c > 0:
+                    rows.append((d, o, h, lo, c))   # 重排为 开,高,低,收
+            if rows:
+                rows.sort()
+                return rows
+            last_err = RuntimeError("接口返回空数据")
+        except Exception as e:                    # noqa: BLE001
+            last_err = e
+            print(f"[RETRY] {code} 上金所第 {attempt + 1} 次失败："
+                  f"{type(e).__name__}: {str(e)[:60]}")
+        time.sleep(1 + attempt)
+    print(f"[ERROR] {code} 上金所抓取失败：{last_err}")
+    return None
+
+
+def fetch_by_src(sym, start, today):
+    """按 config.json 的 src 分派行情适配器。"""
+    src = sym.get("src") or "cnindex"
+    if src == "csindex":
+        return fetch_csindex(sym["code"], start, today)
+    if src == "sge":
+        return fetch_sge(sym["code"], start, today)
+    return fetch_cnindex(sym["code"], start, today)
 
 
 def tencent_symbol(code):
@@ -196,7 +330,7 @@ def load_quote(sym, today):
     start = sym["start"]
     if old:
         start = (dt.date.fromisoformat(old[-1][0]) - dt.timedelta(days=30)).isoformat()
-    fresh = fetch_cnindex(sym["code"], start, today)
+    fresh = fetch_by_src(sym, start, today)
     if fresh:
         merged = {d: (o, h, lo, c) for d, o, h, lo, c in old}
         for d, o, h, lo, c in fresh:
@@ -209,8 +343,8 @@ def load_quote(sym, today):
         rows, stale = old, True
     else:
         return [], False
-    # 国证官网 T+1 更新: 日线最后一天早于今天时, 用腾讯实时补一根当日K线(收盘后为确定值)
-    if rows and rows[-1][0] < today:
+    # 仅国证官网 T+1 需补当日: 中证官网/上金所当日收盘后即有官方日线, 不做混源
+    if (sym.get("src") or "cnindex") == "cnindex" and rows and rows[-1][0] < today:
         bar = fetch_tencent_today(sym["code"], today)
         if bar and bar[0] > rows[-1][0]:
             print(f"[INFO] {sym['name']} 日线截至 {rows[-1][0]}，"
@@ -252,28 +386,25 @@ def episode_marks(eps, code, date_set):
     return marks, skipped
 
 
-def support_value(levels):
-    """取第一条 support（无则第一条 level）作为绿色方块的参照点位。"""
-    for l in levels:
-        if l.get("kind") == "support":
-            return float(l["value"])
-    return float(levels[0]["value"]) if levels else None
-
-
 def build_symbol(sym, rows, conf, eps, stale, trades_doc, changed_flag):
     dates = [r[0] for r in rows]
     closes = [r[4] for r in rows]
     date_set, close_map = set(dates), dict(zip(dates, closes))
 
     levels = []
+    default_style = {"color": "#a371f7", "style": "dashed",
+                     "band": "rgba(163,113,247,0.08)"}
     for l in (conf.get("levels") or []):
-        st = LEVEL_STYLE.get(l.get("kind"), {"color": "#a371f7", "style": "dashed"})
+        st = LEVEL_STYLE.get(l.get("kind"), default_style)
+        v2 = l.get("value2")
         levels.append({
             "kind": l.get("kind", ""),
             "label": l.get("label") or l.get("kind") or "点位",
             "value": float(l["value"]),
+            "value2": float(v2) if v2 is not None else None,
             "color": l.get("color") or st["color"],
             "style": l.get("style") or st["style"],
+            "band": l.get("band") or st["band"],
             "from": l.get("from"),
             "to": l.get("to"),
         })
@@ -312,14 +443,17 @@ def build_symbol(sym, rows, conf, eps, stale, trades_doc, changed_flag):
                     "product": prod, "note": t.get("note") or "",
                     "rec": rec})
 
-    # 绿色方块：最新收盘距支撑位跌幅
+    # 绿色方块：最新收盘距「主位」(第一条 support) 的幅度；标签用该位自己的名称
     box = None
-    sup = support_value(levels)
-    if sup and closes:
+    sup_lv = next((l for l in levels if l["kind"] == "support"),
+                  levels[0] if levels else None)
+    if sup_lv and closes:
+        sup = sup_lv["value"]
         last_d, last_c = dates[-1], closes[-1]
         pct = (last_c - sup) / last_c * 100.0
         box = {"date": last_d, "value": sup, "text": f"{pct:.1f}%",
-               "close": round(last_c, 4), "support": sup}
+               "close": round(last_c, 4), "support": sup,
+               "label": sup_lv["label"], "color": sup_lv["color"]}
 
     return {
         "id": sym["id"], "name": sym["name"],
@@ -367,7 +501,11 @@ var DATA = __DATA__;
 var ids = Object.keys(DATA);
 var chart = echarts.init(document.getElementById('chart'));
 var cur = ids[0];
-var GR = 104;                 // 绘图区右侧留白带宽度：绿色框/支撑位文字放这里，不压行情
+var GR = 176;                 // 绘图区右侧留白带宽度：各点位标签/绿色幅度框放这里，不压行情
+// 标签文字比虚线深一档，浅紫在白底上对比度不足
+function labelInk(c){
+  return c === '#a371f7' ? '#8250df' : (c === '#e3852b' ? '#bf5b00' : c);
+}
 
 function render(id){
   cur = id;
@@ -387,10 +525,18 @@ function render(id){
     }
   });
   var ml = {silent:true, symbol:'none', data:[]};
+  var ma = {silent:true, data:[]};
   (d.levels || []).forEach(function(l){
     ml.data.push({yAxis:l.value,
       lineStyle:{color:l.color, type:l.style, width:2},
-      label:{show:false}});  // 支撑位文字改画到右侧留白带（updateBand）
+      label:{show:false}});  // 点位文字统一画到右侧留白带（updateBand）
+    if (l.value2 != null && l.value2 !== l.value){
+      ml.data.push({yAxis:l.value2,
+        lineStyle:{color:l.color, type:'dotted', width:1.4},
+        label:{show:false}});
+      ma.data.push([{yAxis:Math.min(l.value, l.value2), itemStyle:{color:l.band}},
+                    {yAxis:Math.max(l.value, l.value2)}]);
+    }
   });
   var pts = (d.trades || []).map(function(t){
     return {value:[t.date, t.point],
@@ -425,7 +571,7 @@ function render(id){
     series:[
       {name:'收盘', type:'line', data:d.closes, showSymbol:false,
        lineStyle:{width:1.1, color:'#1f6feb'},
-       markLine:ml, markPoint:{data:marks}},
+       markLine:ml, markArea:ma, markPoint:{data:marks}},
       {name:'买卖点', type:'scatter', data:pts, symbolSize:9, z:5,
        itemStyle:{borderColor:'#fff', borderWidth:1},
        tooltip:{trigger:'item', formatter:function(p){
@@ -446,36 +592,55 @@ function render(id){
   } else { w.style.display='none'; }
   document.getElementById('meta').textContent =
     '数据日期 ' + d.updated + '　|　' + d.dates.length + ' 个交易日' +
-    (d.box ? '　|　最新收盘 ' + d.box.close + '，距支撑位 ' + d.box.support +
+    (d.box ? '　|　最新收盘 ' + d.box.close + '，距 ' + d.box.label +
              ' 的幅度 ' + d.box.text : '') + '　|　滚轮可缩放';
 }
 
-// 右侧留白带：紫色文字贴在紫色虚线右端(与线同高)，绿色幅度框叠在紫色文字正上方。
-// 两者都在绘图区外，不压行情；graphic 用固定 id，缩放/窗口变化时按 y 轴重新换算像素。
+// 右侧留白带：每条点位线在右端标自己的名称(按 y 排序、相邻自动错开)，
+// 主位额外把绿色幅度框叠在其标签正上方。全部在绘图区外，不压行情；
+// 缩放/窗口变化时按 y 轴重新换算像素。不可见的线也 push 空元素，避免旧图元残留。
 function updateBand(){
   var d = DATA[cur];
   var x = chart.getWidth() - GR + 6;
   var yTop = 48, yBot = chart.getHeight() - 46;
-  var sup = d.box ? d.box.value : ((d.levels && d.levels[0]) ? d.levels[0].value : null);
-  var py = (sup == null) ? null : chart.convertToPixel({yAxisIndex:0}, sup);
-  var els = [];
-  if (py != null && !isNaN(py)){
-    // 绿框最高点在 py-33，钳位保证绿框不越出绘图区顶部、文字不越出底部
-    py = Math.max(yTop + 36, Math.min(yBot - 10, py));
-    var txtTop = py - 7;                 // 紫色文字垂直居中于紫色虚线
-    var boxTop = txtTop - 4 - 22;        // 绿框叠在紫色文字上方(间距 4px)
-    els.push({id:'lvtxt', type:'text', left:x, top:txtTop, silent:true,
-      style:{text:'支撑位 ' + sup, fill:'#a371f7',
-             font:'bold 11px Consolas,"Microsoft YaHei",monospace'}});
-    if (d.box){
-      els.push({id:'boxrect', type:'rect', left:x, top:boxTop, silent:true,
-        shape:{width:60, height:22, r:3}, style:{fill:'#2da44e'}});
-      els.push({id:'boxtxt', type:'text', left:x + 8, top:boxTop + 3, silent:true,
-        style:{text:d.box.text, fill:'#fff',
-               font:'bold 12px Consolas,monospace'}});
+  var els = [], items = [];
+  (d.levels || []).forEach(function(l, i){
+    var py = chart.convertToPixel({yAxisIndex:0}, l.value);
+    var visible = (py != null && !isNaN(py) && py >= yTop - 10 && py <= yBot + 10);
+    items.push({i:i, py: visible ? py : yTop, label: visible ? l.label : '',
+                color:l.color, visible:visible,
+                main: !!(d.box && d.box.value === l.value)});
+  });
+  items.sort(function(a, b){ return a.py - b.py; });
+  var lastTop = -999, mainTop = null;
+  items.forEach(function(it){
+    if (!it.visible){
+      els.push({id:'lv' + it.i, type:'text', left:x, top:yTop, silent:true,
+        style:{text:'', fill:it.color, font:'10px sans-serif'}});
+      return;
     }
+    var top = Math.max(it.py - 6, lastTop + 17);
+    if (it.main) top = Math.max(top, lastTop + 40);   // 主位上方留 26px 给绿框
+    top = Math.min(top, yBot - 12);
+    lastTop = top;
+    if (it.main) mainTop = top;
+    els.push({id:'lv' + it.i, type:'text', left:x, top:top, silent:true,
+      style:{text:it.label, fill:labelInk(it.color),
+             font:'bold 10px Consolas,"Microsoft YaHei",monospace'}});
+  });
+  if (d.box && mainTop != null){
+    var boxTop = Math.max(yTop + 2, mainTop - 26);
+    els.push({id:'boxrect', type:'rect', left:x, top:boxTop, silent:true,
+      shape:{width:60, height:22, r:3}, style:{fill:'#2da44e'}});
+    els.push({id:'boxtxt', type:'text', left:x + 8, top:boxTop + 3, silent:true,
+      style:{text:d.box.text, fill:'#fff', font:'bold 12px Consolas,monospace'}});
+  } else {
+    els.push({id:'boxrect', type:'rect', left:x, top:yTop, silent:true,
+      shape:{width:0, height:0}, style:{fill:'transparent'}});
+    els.push({id:'boxtxt', type:'text', left:x, top:yTop, silent:true,
+      style:{text:'', fill:'transparent', font:'10px sans-serif'}});
   }
-  chart.setOption({graphic:els});   // 固定 id 合并；render 的 notMerge 已清空旧图元
+  chart.setOption({graphic:els});
 }
 
 var box = document.getElementById('symlist');
@@ -515,7 +680,8 @@ def echarts_js():
 
 
 def main():
-    today = dt.date.today().isoformat()
+    # 本地跨零点验证/补跑时可显式指定日期；Actions 默认按运行日(UTC)取当日
+    today = os.environ.get("TRADES_TODAY") or dt.date.today().isoformat()
     cfg = load_json(BASE / "config.json")
     doc = load_json(BASE / "trades.json")
     eps = load_json(EPISODES_FILE)["episodes"]
@@ -544,8 +710,9 @@ def main():
         print(f"[{d['name']}] {len(d['dates'])} 个交易日，截至 {d['updated']}，"
               f"标注 {len(d['marks'])} 个，买卖点 {len(d['trades'])} 个"
               + (f"，方块 {d['box']['text']}" if d["box"] else ""))
-    for w in data.get(list(data)[0], {}).get("warnings", []):
-        print("  ⚠", w)
+    for d in data.values():
+        for w in d.get("warnings", []):
+            print(f"  ⚠ [{d['name']}]", w)
     for e in errors:
         print("  [ERROR]", e)
     print(f"已生成: {out}")

@@ -1,12 +1,12 @@
 {
- "_说明": "买卖点与关键点位（人工维护）。trades[].point 为可选：留空则由程序按当日收盘回填；已填值与行情不一致时以行情为准画图并在页面提示。date 必须是交易日，否则该条会报错且不画点。product 只是中文备注（如\"广发\"），不做预定义清单。levels[].from/to 留空表示贯穿全图。",
+ "_说明": "买卖点与关键点位（人工维护）。levels[].value 为点位（区间的下界），value2 为区间上界（不填=单线）；kind=support 表示支撑/买入（紫色虚线），resistance 表示压力/减仓（橙色虚线）；区间会画两条边界线并在中间填淡色带。绿色幅度框默认取第一条 support 计算 (最新收盘-该位)/最新收盘。trades[].point 为可选：留空则由程序按当日收盘回填；date 必须是交易日，否则该条会报错且不画点。product 只是中文备注，不做预定义清单。",
  "symbols": {
   "399606": {
    "trades": [],
    "levels": [
     {
      "kind": "support",
-     "label": "支撑位",
+     "label": "支撑位 2100",
      "value": 2100,
      "from": null,
      "to": null
@@ -16,6 +16,56 @@
     "_说明": "成本线：目前无数据，不绘制。将来按 trades[].amount（投入金额）与当日点位推导份额，成本点位 = Σ金额 ÷ Σ(金额÷点位)，画成水平线。",
     "enabled": false
    }
+  },
+  "000905": {
+   "trades": [],
+   "levels": [
+    {"kind": "support", "label": "牛猫底位 4500", "value": 4500},
+    {"kind": "support", "label": "钻石坑 4800", "value": 4800},
+    {"kind": "resistance", "label": "小幅减仓位 8100", "value": 8100},
+    {"kind": "resistance", "label": "外太空 8600", "value": 8600},
+    {"kind": "resistance", "label": "牛猫顶位 9100", "value": 9100}
+   ],
+   "cost": {"enabled": false}
+  },
+  "000300": {
+   "trades": [],
+   "levels": [
+    {"kind": "support", "label": "大支撑 3030-3230", "value": 3030, "value2": 3230}
+   ],
+   "cost": {"enabled": false}
+  },
+  "930955": {
+   "trades": [],
+   "levels": [
+    {"kind": "support", "label": "第一支撑位 11250", "value": 11250},
+    {"kind": "support", "label": "第二支撑位 10700", "value": 10700},
+    {"kind": "support", "label": "第三支撑位 10130", "value": 10130},
+    {"kind": "support", "label": "最后加仓位 10000", "value": 10000}
+   ],
+   "cost": {"enabled": false}
+  },
+  "000510": {
+   "trades": [],
+   "levels": [
+    {"kind": "support", "label": "买入区间 3660-3900", "value": 3660, "value2": 3900}
+   ],
+   "cost": {"enabled": false}
+  },
+  "399989": {
+   "trades": [],
+   "levels": [
+    {"kind": "support", "label": "买入位 5900-6000", "value": 5900, "value2": 6000}
+   ],
+   "cost": {"enabled": false}
+  },
+  "AUTD": {
+   "trades": [],
+   "levels": [
+    {"kind": "support", "label": "买入位 700", "value": 700},
+    {"kind": "support", "label": "买入位 810-850", "value": 810, "value2": 850}
+   ],
+   "cost": {"enabled": false}
   }
  }
 }
