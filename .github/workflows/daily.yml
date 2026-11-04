@@ -37,7 +37,8 @@ env:
   # 页面地址固定为公开 Pages 仓库地址（不再依赖旧的 SITE_URL secret）
   SITE_URL: https://cjmme.github.io/index-monitor-pages/
   SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}
-  PAGES_DEPLOY_KEY: ${{ secrets.PAGES_DEPLOY_KEY }}
+  # 2026-11-04 起 Pages 仓库的 SSH deploy key 认证被拒(换了新 key 仍失败)，改用 HTTPS + 专用 token
+  PAGES_TOKEN: ${{ secrets.PAGES_TOKEN }}
   PAGES_REPO: cjmme/index-monitor-pages
 
 jobs:
@@ -118,12 +119,8 @@ jobs:
       - name: STEP4 发布到 Pages
         run: |
           set -e
-          mkdir -p ~/.ssh
-          printf '%s\n' "$PAGES_DEPLOY_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null
-          export GIT_SSH_COMMAND="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no"
-          git clone --depth 1 "git@github.com:${PAGES_REPO}.git" pages_repo
+          # HTTPS + 专用 token：origin 自带凭据，clone 与 push 都走 HTTPS，无需 SSH key
+          git clone --depth 1 "https://x-access-token:${PAGES_TOKEN}@github.com/${PAGES_REPO}.git" pages_repo
           python3 build_combined.py pages_repo/ six-worth/index.html drawdown/dashboard.html trades/dashboard.html
           rm -f pages_repo/page-a.html pages_repo/page-b.html   # 清理早期命名的残留
           cd pages_repo
