@@ -17,6 +17,10 @@
     python3 monitor.py --no-cache         # 本次不读写缓存
     python3 monitor.py --archive "名称@顶点日期"   # 把监控周期冻结为历史周期
     python3 monitor.py --unarchive "名称@顶点日期" # 把历史周期改回监控周期
+
+归档/解档会直接改写 common/episodes.json 与 data/state.json，必须随数据快照
+一起提交回仓库，否则下次定时运行会读回旧文件、归档被回滚。周期 ID 可在仪表盘
+监控行的「归档」标签上点击复制，也支持运行时自动生成（未入库）的监控周期。
 """
 import argparse
 import datetime as dt
@@ -176,29 +180,89 @@ def _save_episodes(eps):
     EPISODES_FILE.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+def _days_between(start, end):
+    try:
+        return (dt.date.fromisoformat(end) - dt.date.fromisoformat(start)).days
+    except (ValueError, TypeError, KeyError):
+        return 0
+
+
+def _cache_episode(code, info, eps):
+    """把 monitor_highs() 在运行时生成的监控周期固化成一条 episodes.json 条目。"""
+    high_date, low_date = info["high_date"], info["low_date"]
+    same = [e for e in eps if e["code"] == code]
+    src = info.get("src") or next((e.get("src") for e in same if e.get("src")), None)
+    ep = {"idx": info["idx"], "code": code, "src": src,
+          "peak_date": high_date, "peak": info["high"], "yr": high_date[:4],
+          "low_date": low_date, "low": info["low"],
+          "days": _days_between(high_date, low_date),
+          "ongoing": True, "role": "monitor"}
+    dec = next((e["dec"] for e in same if e.get("dec")), None)
+    if dec:
+        ep["dec"] = dec
+    return ep
+
+
 def archive(ep_id_str, state, unarchive=False):
-    """把监控周期冻结成历史周期(或反向)。返回提示文本。"""
-    idx, _, peak_date = ep_id_str.partition("@")
+    """把监控周期冻结成历史周期(或反向)。返回 (是否成功, 提示文本)。
+
+    页面「归档」按钮复制的是「名称@顶点日期」，其中多数周期并不在 episodes.json
+    里，而是 monitor_highs() 依据 state['monitor'] 缓存在运行时生成的监控行。
+    因此先按缓存定位 code，再把该周期就地更新或追加成 episodes.json 条目；
+    归档前用缓存的最新高低点回填，避免把过期数值冻结进历史周期。
+    """
+    idx, sep, peak_date = ep_id_str.partition("@")
+    if not sep or not idx or not peak_date:
+        return False, f"周期 ID 格式应为「名称@顶点日期」，收到: {ep_id_str}"
     eps = json.loads(EPISODES_FILE.read_text(encoding="utf-8"))["episodes"]
-    hit = [e for e in eps if e["idx"] == idx and e["peak_date"] == peak_date]
+    cache = state.get("monitor", {})
+
+    # 1) 页面 ID 来自监控缓存的 high_date，先据此定位 code（覆盖运行时生成的周期）
+    cached = [(c, i) for c, i in cache.items()
+              if i.get("idx") == idx and i.get("high_date") == peak_date]
+    code, info = cached[0] if cached else (None, None)
+
+    # 2) 找已入库条目：按 ID + 目标角色 → 按 code + 目标角色 → 按 ID 兜底
+    want = "history" if unarchive else "monitor"
+    hit = [e for e in eps if e["idx"] == idx and e["peak_date"] == peak_date
+           and e.get("role") == want]
+    if not hit and code:
+        hit = [e for e in eps if e["code"] == code and e.get("role") == want]
     if not hit:
-        return f"未找到周期: {ep_id_str}"
-    ep = hit[0]
-    ep["role"] = "history" if not unarchive else "monitor"
-    ep["ongoing"] = False if not unarchive else True
+        hit = [e for e in eps if e["idx"] == idx and e["peak_date"] == peak_date]
+    if hit:
+        ep = hit[0]
+        code = code or ep["code"]
+        if ep.get("role") == ("monitor" if unarchive else "history"):
+            return True, f"{ep_id_str} 已是{'监控' if unarchive else '历史'}周期，无需重复操作"
+    elif info:
+        if unarchive:
+            return True, f"{ep_id_str} 当前就是监控周期，无需解档"
+        ep = _cache_episode(code, info, eps)
+        eps.append(ep)                     # 运行时周期 → 追加一条历史周期
+    else:
+        return False, (f"未找到周期: {ep_id_str}（监控缓存里也没有该周期的行情数据；"
+                       "请确认 ID 与页面显示一致，或等当日数据刷新后再归档）")
+
+    # 3) 归档前回填缓存里的最新顶点/低点，保证 monitor_starts() 的新起点正确
+    if info and not unarchive:
+        ep["peak"], ep["peak_date"] = info["high"], info["high_date"]
+        ep["low"], ep["low_date"] = info["low"], info["low_date"]
+        ep["src"] = info.get("src") or ep.get("src")
+        ep["yr"] = info["high_date"][:4]
+        ep["days"] = _days_between(info["high_date"], info["low_date"])
+    ep["role"] = "monitor" if unarchive else "history"
+    ep["ongoing"] = bool(unarchive)
     if not unarchive and not ep.get("days"):
-        try:
-            ep["days"] = (dt.date.fromisoformat(ep["low_date"])
-                          - dt.date.fromisoformat(ep["peak_date"])).days
-        except (ValueError, KeyError):
-            pass
+        ep["days"] = _days_between(ep["peak_date"], ep["low_date"])
     _save_episodes(eps)
     # 清掉该代码的监控缓存, 下次运行自动从新的起点开始一轮监控
-    code = ep["code"]
-    state.get("monitor", {}).pop(code, None)
+    state.setdefault("monitor", {}).pop(code, None)
     save_state(state)
-    verb = "已归档为历史周期" if not unarchive else "已改回监控周期"
-    return f"{ep_id_str} {verb}；下次运行将从该指数最晚低点之后自动开启新的监控周期"
+    if unarchive:
+        return True, f"{ep_id_str} 已改回监控周期；下次运行会重新计算该指数的顶点与低点"
+    return True, (f"{ep_id_str} 已归档为历史周期；"
+                  "下次运行将从该指数最晚低点之后自动开启新的监控周期")
 
 
 # ---------------------------------------------------------------- 主流程
@@ -241,7 +305,12 @@ def main():
         state.pop("monitor", None)
 
     if args.archive or args.unarchive:
-        print(archive(args.archive or args.unarchive, state, unarchive=bool(args.unarchive)))
+        ok, msg = archive(args.archive or args.unarchive, state,
+                          unarchive=bool(args.unarchive))
+        print(msg)
+        if not ok:
+            print(f"::error::{msg}")       # 让 CI 显式失败，避免"归档没生效但 job 全绿"
+            sys.exit(1)
         return
 
     thresholds = CONFIG["thresholds"]

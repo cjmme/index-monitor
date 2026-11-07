@@ -8,6 +8,7 @@
 - 抓取失败时沿用 state.json 里最近一次有效收盘并标注日期"""
 import datetime as dt
 import json
+from html import escape
 from pathlib import Path
 
 BASE = Path(__file__).parent
@@ -156,8 +157,10 @@ def build_dashboard_html(rows, thresholds, new_low, today):
         if is_mon:
             row_cls = (f' class="mon b{band}"' if not row_cls
                        else f' class="mon b{band} newlow"')
-            tag += (f' <span class="mtag archbtn" title="点击复制周期ID，再到 Actions 归档：{k}"'
-                    f' onclick="arch(this,\'{k}\')">'
+            # ID 放 data-* 而非拼进 onclick，避免名称里的引号/特殊字符破坏脚本
+            eid = escape(k, quote=True)
+            tag += (f' <span class="mtag archbtn" title="点击复制周期ID，再到 Actions 归档：{eid}"'
+                    f' data-id="{eid}" onclick="arch(this)">'
                     f'<b class="m1">监控</b><b class="m2">归档</b></span>')
             if band:
                 tag += f' <span class="btag b{band}">跌破{band}%</span>'
@@ -219,10 +222,36 @@ th{{color:#7d8590;border-bottom:1px solid #30363d}} td.name{{text-align:left;col
   <span id="tip">鼠标移到监控行的“监控”标签上会变成“归档”，点击即复制周期 ID，再到 Actions → Run workflow 粘贴到 archive 输入框执行</span>
 </div>
 <script>
-function arch(btn, id){{
-  navigator.clipboard.writeText(id).then(function(){{
-    document.getElementById('tip').textContent = '已复制：' + id + '（去 Actions → daily → Run workflow → archive 粘贴运行）';
-  }});
+function arch(btn){{
+  var id = btn.getAttribute('data-id');
+  var tip = document.getElementById('tip');
+  function report(ok){{
+    tip.textContent = ok
+      ? '已复制：' + id + '（去 Actions → daily → Run workflow → archive 粘贴运行）'
+      : '自动复制失败，请手动复制周期 ID：' + id;
+  }}
+  function legacyCopy(){{
+    try{{
+      var ta = document.createElement('textarea');
+      ta.value = id;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-1000px';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    }}catch(e){{ return false; }}
+  }}
+  if (navigator.clipboard && navigator.clipboard.writeText) {{
+    navigator.clipboard.writeText(id).then(
+      function(){{ report(true); }},
+      function(){{ report(legacyCopy()); }}
+    );
+  }} else {{
+    report(legacyCopy());
+  }}
 }}
 function openActions(){{
   window.open('https://github.com/cjmme/index-monitor/actions/workflows/daily.yml','_blank');

@@ -31,11 +31,27 @@ index-monitor/
 ## daily.yml 流程
 
 1. **STEP1** 六值生成器（`SCT_DRY_RUN=1` 只产出消息到 `six-worth/msg.md`）
-2. **STEP2** 回撤监控（`--out-file` 只产出消息；全球指数，A股休市日照常运行）
+2. **STEP2** 回撤监控（`--out-file` 只产出消息；归档/解档在此改写 `common/episodes.json`）
 3. **STEP2B** 买卖点图表（增量抓行情 → 生成 `trades/dashboard.html`）
-4. **STEP3** 数据快照 commit 回本仓库（`six-worth/data` + `drawdown/data` + `trades/data`）
+4. **STEP3** 数据快照 commit 回本仓库（三个 `data/` 目录 + `common/episodes.json`）
 5. **STEP4** `build_combined.py` 合成单页发布到 `index-monitor-pages`
-6. **STEP5** 两块消息合并为一次 Server酱 微信推送（A股休市日只推回撤部分）
+6. **STEP5** 两块消息合并为一次 Server酱 微信推送（归档/解档运行跳过）
+
+## 归档 / 解档（监控周期）
+
+某个监控周期走完后（如指数已见底、不再按该轮顶点计算回撤），可把它冻结成历史周期：
+
+1. 在 Pages 的「历史最大回撤」页，把鼠标移到监控行的 **监控** 标签上，标签变为 **归档**，点击复制周期 ID（格式 `名称@顶点日期`，如 `上证指数@2026-05-14`）。
+2. 打开 [daily workflow](https://github.com/cjmme/index-monitor/actions/workflows/daily.yml) → **Run workflow** → 把 ID 粘贴到 `archive` 输入框 → 运行。
+3. 本次运行会：用 `state.json` 里最新的顶点/低点回填该周期并写入 `common/episodes.json`（`role=history`、`ongoing=false`）→ 清掉该指数的监控缓存 → 把 `episodes.json` 与数据快照一起提交回 `main` → 重新发布 Pages。下一次定时运行会从该指数最晚低点之后自动开启新的监控周期。归档运行不推送微信。
+
+**注意**
+
+- 归档是「复制 ID + 手动运行 workflow」两步，页面按钮本身不会直接改数据；若剪贴板被浏览器拦截，页面会提示手动复制 ID。
+- 页面上多数监控行是程序依据缓存**运行时生成**的，原本并不在 `episodes.json` 里；现在归档时会把它们作为一条新历史周期追加进去，无需先手工补数据。
+- 误归档可在同一个 workflow 的 `unarchive` 输入框粘贴相同 ID 回滚；`archive` 与 `unarchive` 不能同时填写。
+- 周期 ID 找不到、且监控缓存里也没有对应行情时，STEP2 会输出 `::error::` 并让该次运行失败，不会静默显示成功。
+- 若该周期的低点就是最近交易日，新监控周期可能要等下一个交易日有数据后才出现，属正常现象。
 
 ## Pages
 

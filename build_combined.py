@@ -81,8 +81,10 @@ def build(out_dir, pages):
     nav = "\n".join(
         f'  <button id="tab-{k}" onclick="show(\'{k}\')">{n}</button>'
         for k, n, f in items)
+    # 子页面是同源 iframe，显式授予剪贴板写权限，否则「归档」按钮的复制在部分浏览器会失败
     frames = "\n".join(
-        f'<iframe id="frame-{k}" class="frame{" show" if i == 0 else ""}" src="{f}"></iframe>'
+        f'<iframe id="frame-{k}" class="frame{" show" if i == 0 else ""}" src="{f}"'
+        f' allow="clipboard-write"></iframe>'
         for i, (k, n, f) in enumerate(items))
     pages_js = "[" + ",".join(
         '{"key":"%s","name":"%s"}' % (k, n) for k, n, f in items) + "]"
