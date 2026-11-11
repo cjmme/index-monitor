@@ -265,6 +265,32 @@ def archive(ep_id_str, state, unarchive=False):
                   "下次运行将从该指数最晚低点之后自动开启新的监控周期")
 
 
+def order_episodes(episodes, ytd_eps):
+    """把同一指数的所有周期聚在一起，动态监控行插在该指数最后一条之后。
+
+    episodes.json 里后来追加的归档行常落在文件末尾（如证券公司 2020），
+    只靠「插在最后一个同名行之后」会让同名行散落两处。这里按每个指数
+    【首次出现】的顺序稳定分组，保证页面上同名行始终连续；对本来连续的
+    品种，输出顺序完全不变。同一 idx 可能有多条动态行，故用 list 不用 dict。
+    """
+    groups, order = {}, []
+    for e in episodes:
+        if e["idx"] not in groups:
+            groups[e["idx"]] = []
+            order.append(e["idx"])
+        groups[e["idx"]].append(e)
+    mon_by_idx = {}
+    for e in ytd_eps:
+        mon_by_idx.setdefault(e["idx"], []).append(e)
+    ordered = []
+    for idx in order:
+        ordered.extend(groups[idx])
+        ordered.extend(mon_by_idx.pop(idx, []))
+    for rest in mon_by_idx.values():     # idx 不在 episodes.json 中的动态行放末尾
+        ordered.extend(rest)
+    return ordered
+
+
 # ---------------------------------------------------------------- 主流程
 def monitor_starts(eps):
     """监控起点 = 该指数所有【历史周期】中最晚 low_date 的次日（低点当天属于上一轮周期）。
@@ -359,18 +385,8 @@ def main():
         except (ValueError, KeyError):
             pass
 
-    # 排序: 每个指数的监控行插在它自己历史数据的最后一条下面
-    by_idx = {e["idx"]: e for e in ytd_eps}
-    last_pos = {}
-    for i, e in enumerate(episodes):
-        last_pos[e["idx"]] = i
-    ordered = []
-    for i, e in enumerate(episodes):
-        ordered.append(e)
-        if last_pos.get(e["idx"]) == i and e["idx"] in by_idx:
-            ordered.append(by_idx.pop(e["idx"]))
-    ordered.extend(by_idx.values())          # 未匹配到的放末尾
-    episodes = ordered
+    # 排序: 同一指数的所有周期聚在一起, 动态监控行跟在该组最后一条下面
+    episodes = order_episodes(episodes, ytd_eps)
 
     n_hist = sum(1 for e in episodes if e["role"] == "history")
     print(f"历史周期(仅展示): {n_hist} 个 | 监控周期: {len(episodes) - n_hist} 个")
