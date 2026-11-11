@@ -22,7 +22,7 @@ on:
         type: boolean
         default: true
       archive:
-        description: '归档：把监控周期冻结为历史周期，例 "中国互联@2021-02-16"（留空=正常运行）'
+        description: '归档：把监控周期冻结为历史周期，例 "中国互联@2021-02-16"（@ 后填最高日期，不是最低日期；留空=正常运行）'
         type: string
         default: ''
 
