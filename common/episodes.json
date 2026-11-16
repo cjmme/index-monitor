@@ -1013,6 +1013,19 @@
    "ongoing": false,
    "role": "history",
    "dec": true
+  },
+  {
+   "idx": "深证综指",
+   "code": "sz399106",
+   "src": "cnindex",
+   "peak_date": "2015-06-12",
+   "peak": 3156.9614,
+   "yr": "2015",
+   "low_date": "2018-10-19",
+   "low": 1212.2285,
+   "days": 1225,
+   "ongoing": false,
+   "role": "history"
   }
  ]
 }
