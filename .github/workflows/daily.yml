@@ -91,6 +91,8 @@ jobs:
           for d in six-worth/data drawdown/data trades/data; do
             [ -d "$d" ] && git add "$d"
           done
+          # 归档/解档会改写 common/episodes.json, 必须随快照一起提交; 否则下次运行读回旧文件, 归档被回滚
+          [ -f common/episodes.json ] && git add common/episodes.json
           if git diff --cached --quiet; then
             echo "数据无变化，跳过提交"
           else
