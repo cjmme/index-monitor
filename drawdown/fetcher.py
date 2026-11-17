@@ -420,11 +420,16 @@ def fetch_window(code, start, end):
     """按源链取 [start, end] 全量日线, 返回 (rows, src); 全部失败返回 (None, "")。
     日线源 T+1 更新(如国证官网)导致缺当日时, 用腾讯实时补一根当日K线, 避免 as_of 停滞;
     此时 src 追加 '+rt' 标记, 页面来源列显示本次实际用到的源。"""
+    diag = []
     for sname in src_chain(code):
         sym = SYMBOL.get(sname, lambda c: None)(code)
         if sym is None:
+            diag.append(f"{sname}:unsupported")
+            print(f"[DIAG] kline {code} src={sname} sym=UNSUPPORTED skip")
             continue
         rows = _kline_for(sname, sym, start, end)
+        diag.append(f"{sname}:{len(rows) if rows else 0}")
+        print(f"[DIAG] kline {code} [{start}~{end}] src={sname} sym={sym} rows={len(rows) if rows else 0}")
         if rows:
             norm, src = _norm(rows), sname
             if norm and norm[-1][0] < end:
@@ -433,7 +438,9 @@ def fetch_window(code, start, end):
                     norm.append(bar)
                     norm.sort()
                     src = sname + "+rt"
+            print(f"[DIAG] kline {code} HIT src={src} tried={diag}")
             return norm, src
+    print(f"[DIAG] kline {code} [{start}~{end}] ALL-MISS tried={diag}")
     return None, ""
 
 
@@ -501,7 +508,9 @@ def _tencent_ytd(code, start, end):
         rows = d.get("qfqday") or d.get("day") or []
         if rows:
             return sorted((x[0], float(x[3]), float(x[4])) for x in rows)
-    except Exception:
+        print(f"[DIAG] tencent {sym} [{start}~{end}] HTTP {r.status_code} rows=0 body={r.text[:100]!r}")
+    except Exception as e:
+        print(f"[DIAG] tencent {code} [{start}~{end}] EXC {type(e).__name__}: {str(e)[:100]}")
         pass
     return None
 
@@ -551,6 +560,7 @@ def _yahoo_ytd(code, start, end):
                 f"?period1={int(p1)}&period2={int(p2)}&interval=1d",
                 headers=UA, timeout=8)
             if r.status_code != 200:
+                print(f"[DIAG] yahoo {code} host={host} HTTP {r.status_code}")
                 continue
             res = r.json()["chart"]["result"][0]
             ts = res["timestamp"]
@@ -560,7 +570,8 @@ def _yahoo_ytd(code, start, end):
             if rows:
                 rows.sort()
                 return rows
-        except Exception:
+        except Exception as e:
+            print(f"[DIAG] yahoo {code} [{start}~{end}] host={host} EXC {type(e).__name__}: {str(e)[:100]}")
             continue
     return None
 
@@ -589,7 +600,9 @@ def _eastmoney_ytd(secid, start, end):
         if rows:
             rows.sort()
             return rows
-    except Exception:
+        print(f"[DIAG] eastmoney {secid} [{start}~{end}] HTTP {r.status_code} klines=0 body={r.text[:100]!r}")
+    except Exception as e:
+        print(f"[DIAG] eastmoney {secid} [{start}~{end}] EXC {type(e).__name__}: {str(e)[:100]}")
         pass
     return None
 
@@ -667,6 +680,9 @@ def monitor_highs(episodes, state, today=None, rebuild=False,
             continue
         rows, src = fetch_window(code, fetch_from, today)
         if not rows:
+            print(f"[DIAG] monitor {ep['idx']}({code}) full={full} since={since} "
+                  f"range=[{fetch_from}~{today}] "
+                  f"cache={'沿用(不推进as_of)' if c else '无缓存->丢弃该品种监控行'}")
             if c:                       # 抓取失败: 沿用缓存, 不推进 as_of
                 c["ok"] = False
                 out[code] = c
