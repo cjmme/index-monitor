@@ -606,8 +606,8 @@ def _yahoo_ytd(code, start, end):
 
 EM_SECID = {"931151": "2.931151", "930633": "2.930633", "932000": "2.932000",
             "H00922": "2.H00922", "H30533": "2.H30533", "H30470": "2.H30470",
-            "hkHSHCI": "100.HSHCI", "^TWII": "100.TWII", "^KS11": "100.KS11",
-            "^GDAXI": "100.GDAXI", "^FCHI": "100.FCHI", "^HSHCI": "100.HSHCI"}
+            "hkHSHCI": "124.HSHCI", "^TWII": "100.TWII", "^KS11": "100.KS11",
+            "^GDAXI": "100.GDAXI", "^FCHI": "100.FCHI", "^HSHCI": "124.HSHCI"}
 
 
 def _eastmoney_ytd(secid, start, end):
