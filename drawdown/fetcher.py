@@ -497,21 +497,49 @@ def _cnindex_ytd(code, start, end):
     return None
 
 
+def _tencent_segments(start, end):
+    """把 [start, end] 按自然年切成小段, 每段日线数远小于 count 上限。
+
+    腾讯 fqkline 对 count=10000 返回 param error(data=[]) 导致旧代码解析异常;
+    按自然年切段后每段用 count=640, 覆盖一整年(<=250 交易日)绰绰有余。
+    """
+    s = dt_date.fromisoformat(str(start)[:10])
+    e = dt_date.fromisoformat(str(end)[:10])
+    out = []
+    cur = s
+    while cur <= e:
+        stop = min(dt_date(cur.year, 12, 31), e)
+        out.append((cur.isoformat(), stop.isoformat()))
+        if stop >= e:
+            break
+        cur = dt_date(cur.year + 1, 1, 1)
+    return out or [(str(start)[:10], str(end)[:10])]
+
+
 def _tencent_ytd(code, start, end):
-    """腾讯K线(ifzq.gtimg.cn): A股/港股/美股ETF/美股指数均可。"""
+    """腾讯K线(ifzq.gtimg.cn): 按自然年分段抓取再合并, 绕开 count 上限。"""
+    sym = TENCENT_KLINE_MAP.get(code, code.replace("rt_hk", "hk"))
     try:
-        sym = TENCENT_KLINE_MAP.get(code, code.replace("rt_hk", "hk"))
-        r = requests.get(TENCENT_KLINE_HOST,
-                         params={"param": f"{sym},day,{start},{end},10000,qfq"},
-                         headers={**UA, "Referer": "https://gu.qq.com/"}, timeout=25)
-        d = r.json().get("data", {}).get(sym, {})
-        rows = d.get("qfqday") or d.get("day") or []
-        if rows:
-            return sorted((x[0], float(x[3]), float(x[4])) for x in rows)
-        print(f"[DIAG] tencent {sym} [{start}~{end}] HTTP {r.status_code} rows=0 body={r.text[:100]!r}")
+        merged = {}
+        for seg_s, seg_e in _tencent_segments(start, end):
+            r = requests.get(TENCENT_KLINE_HOST,
+                             params={"param": f"{sym},day,{seg_s},{seg_e},640,qfq"},
+                             headers={**UA, "Referer": "https://gu.qq.com/"}, timeout=25)
+            data = r.json().get("data")
+            if not isinstance(data, dict):
+                print(f"[DIAG] tencent {sym} [{seg_s}~{seg_e}] bad data "
+                      f"type={type(data).__name__} msg={r.json().get('msg')!r}")
+                continue
+            d = data.get(sym, {}) or {}
+            rows = d.get("qfqday") or d.get("day") or []
+            for x in rows:
+                ds = str(x[0])[:10]
+                merged[ds] = (ds, float(x[3]), float(x[4]))
+        if merged:
+            return sorted(merged.values())
+        print(f"[DIAG] tencent {sym} [{start}~{end}] ALL segments empty")
     except Exception as e:
         print(f"[DIAG] tencent {code} [{start}~{end}] EXC {type(e).__name__}: {str(e)[:100]}")
-        pass
     return None
 
 
