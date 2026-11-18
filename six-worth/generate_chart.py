@@ -380,7 +380,7 @@ var option = {
     }
   },
   legend: { top: 0, itemGap: 14, textStyle: { fontSize: 12 } },
-  grid: { left: 56, right: 24, top: 48, bottom: 78 },
+  grid: { left: 56, right: 230, top: 48, bottom: 78 },
   xAxis: {
     type: 'category', data: __DATES__, boundaryGap: false,
     axisLine: { lineStyle: { color: '#ccc' } },
@@ -441,10 +441,35 @@ def render_html(series_map, stats, out_path, inline=True):
         aligned = [None] * len(all_dates)
         for d, v in series_map[name]:
             aligned[index_of[d]] = round(v, 4)
+        # 折线右端的彩色边框标签框：文案含总收益/年化，边框+文字用曲线同色。
+        # 末端位置=最终净值，起点与终点日期一致时净值序=年化序，天然自上而下按年化排列。
+        st = next((r for r in stats if r["name"] == name), None)
+        end_label = {"show": False}
+        if st:
+            pct = st["total"] * 100
+            annual = st["annual"] * 100
+            label_text = f"{name}全收益: {pct:.0f}% (年化 {annual:.2f}%)"
+            end_label = {
+                "show": True,
+                "formatter": label_text,
+                "color": conf["color"],
+                "fontSize": 11,
+                "fontWeight": "bold",
+                "backgroundColor": "rgba(255,255,255,0.92)",
+                "borderColor": conf["color"],
+                "borderWidth": 1,
+                "borderRadius": 3,
+                "padding": [4, 6],
+                "distance": 6,
+                "align": "left",
+            }
         echarts_series.append({
             "name": name, "type": "line", "showSymbol": False,
             "sampling": "lttb", "smooth": False,
             "lineStyle": {"width": 2.2}, "itemStyle": {"color": conf["color"]},
+            "endLabel": end_label,
+            # 末端标签挨得太近时（收益接近）自动上下错开，避免重叠
+            "labelLayout": {"moveOverlap": "shiftY", "hideOverlap": False},
             "data": aligned,
         })
 
