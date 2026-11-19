@@ -18,54 +18,499 @@
    }
   },
   "000905": {
-   "trades": [],
-   "levels": [
-    {"kind": "support", "label": "牛猫底位 4500", "value": 4500},
-    {"kind": "support", "label": "钻石坑 4800", "value": 4800},
-    {"kind": "resistance", "label": "小幅减仓位 8100", "value": 8100},
-    {"kind": "resistance", "label": "外太空 8600", "value": 8600},
-    {"kind": "resistance", "label": "牛猫顶位 9100", "value": 9100}
+   "trades": [
+    {
+     "date": "2016-03-01",
+     "type": "buy",
+     "product": "华夏",
+     "note": "长线",
+     "point": 5474
+    },
+    {
+     "date": "2017-04-28",
+     "type": "buy",
+     "product": "建信",
+     "note": "长线",
+     "point": 6212
+    },
+    {
+     "date": "2017-05-23",
+     "type": "buy",
+     "product": "华夏",
+     "note": "长线",
+     "point": 5765
+    },
+    {
+     "date": "2017-09-01",
+     "type": "buy",
+     "product": "建信",
+     "note": "长线",
+     "point": 6527
+    },
+    {
+     "date": "2017-09-29",
+     "type": "buy",
+     "product": "建信",
+     "note": "长线",
+     "point": 6603
+    },
+    {
+     "date": "2017-10-27",
+     "type": "buy",
+     "product": "建信",
+     "note": "长线",
+     "point": 6631
+    },
+    {
+     "date": "2017-11-02",
+     "type": "buy",
+     "product": "华夏",
+     "note": "长线",
+     "point": 6485
+    },
+    {
+     "date": "2017-11-30",
+     "type": "buy",
+     "product": "建信",
+     "note": "长线",
+     "point": 6263,
+     "qty": 2
+    },
+    {
+     "date": "2017-12-29",
+     "type": "buy",
+     "product": "建信",
+     "note": "长线",
+     "point": 6251
+    },
+    {
+     "date": "2018-02-01",
+     "type": "buy",
+     "product": "建信",
+     "note": "长线",
+     "point": 5985
+    },
+    {
+     "date": "2018-02-06",
+     "type": "buy",
+     "product": "建信",
+     "note": "长线",
+     "point": 5704
+    },
+    {
+     "date": "2018-04-26",
+     "type": "buy",
+     "product": "建信",
+     "note": "长线",
+     "point": 5848
+    },
+    {
+     "date": "2018-05-15",
+     "type": "buy",
+     "product": "华夏",
+     "note": "长线",
+     "point": 6021
+    },
+    {
+     "date": "2018-05-31",
+     "type": "buy",
+     "product": "华夏",
+     "note": "长线",
+     "point": 5754
+    },
+    {
+     "date": "2018-06-14",
+     "type": "buy",
+     "product": "建信",
+     "note": "长线",
+     "point": 5587
+    },
+    {
+     "date": "2018-06-19",
+     "type": "buy",
+     "product": "华夏",
+     "note": "长线",
+     "point": 5142
+    },
+    {
+     "date": "2018-08-01",
+     "type": "buy",
+     "product": "富国",
+     "note": "长线",
+     "point": 5105
+    },
+    {
+     "date": "2018-08-06",
+     "type": "buy",
+     "product": "广发",
+     "note": "波段",
+     "point": 4825
+    },
+    {
+     "date": "2018-08-20",
+     "type": "buy",
+     "product": "华夏",
+     "note": "长线",
+     "point": 4833
+    },
+    {
+     "date": "2018-09-03",
+     "type": "buy",
+     "product": "富国",
+     "note": "长线",
+     "point": 4839
+    },
+    {
+     "date": "2018-09-14",
+     "type": "buy",
+     "product": "华夏",
+     "note": "长线",
+     "point": 4670
+    },
+    {
+     "date": "2018-10-11",
+     "type": "buy",
+     "product": "广发",
+     "note": "波段",
+     "point": 4307
+    },
+    {
+     "date": "2018-10-30",
+     "type": "buy",
+     "product": "富国",
+     "note": "长线",
+     "point": 4205
+    },
+    {
+     "date": "2018-11-30",
+     "type": "buy",
+     "product": "华夏",
+     "note": "长线",
+     "point": 4377
+    },
+    {
+     "date": "2019-03-07",
+     "type": "sell",
+     "product": "广发",
+     "note": "波段",
+     "point": 5459
+    },
+    {
+     "date": "2019-06-18",
+     "type": "buy",
+     "product": "广发",
+     "note": "波段",
+     "point": 4797
+    },
+    {
+     "date": "2019-12-02",
+     "type": "buy",
+     "product": "建信",
+     "note": "长线",
+     "point": 4905
+    },
+    {
+     "date": "2020-02-26",
+     "type": "sell",
+     "product": "广发",
+     "note": "波段",
+     "point": 5743
+    },
+    {
+     "date": "2021-09-27",
+     "type": "sell",
+     "product": "建信",
+     "note": "长线",
+     "point": 7171
+    },
+    {
+     "date": "2022-01-10",
+     "type": "sell",
+     "product": "广发",
+     "note": "波段",
+     "point": 7191
+    },
+    {
+     "date": "2022-04-26",
+     "type": "buy",
+     "product": "广发",
+     "note": "波段",
+     "point": 5234
+    },
+    {
+     "date": "2022-05-16",
+     "type": "sell",
+     "product": "广发",
+     "note": "波段",
+     "point": 5791
+    },
+    {
+     "date": "2023-02-01",
+     "type": "sell",
+     "product": "建信",
+     "note": "长线",
+     "point": 6366
+    },
+    {
+     "date": "2023-02-27",
+     "type": "sell",
+     "product": "华夏",
+     "note": "长线",
+     "point": 6307
+    },
+    {
+     "date": "2024-01-22",
+     "type": "buy",
+     "product": "广发",
+     "note": "波段",
+     "point": 4781
+    },
+    {
+     "date": "2024-02-28",
+     "type": "sell",
+     "product": "广发",
+     "note": "波段",
+     "point": 5184
+    },
+    {
+     "date": "2024-10-08",
+     "type": "sell",
+     "product": "华夏",
+     "note": "长线",
+     "point": 6156
+    },
+    {
+     "date": "2025-08-13",
+     "type": "sell",
+     "product": "建信",
+     "note": "长线",
+     "point": 6508
+    },
+    {
+     "date": "2025-11-25",
+     "type": "sell",
+     "product": "富国",
+     "note": "长线",
+     "point": 6955
+    },
+    {
+     "date": "2026-01-07",
+     "type": "sell",
+     "product": "建信",
+     "note": "长线",
+     "point": 7875
+    },
+    {
+     "date": "2026-01-07",
+     "type": "sell",
+     "product": "华夏",
+     "note": "长线",
+     "point": 7875
+    },
+    {
+     "date": "2026-01-09",
+     "type": "sell",
+     "product": "建信",
+     "note": "长线",
+     "point": 8057
+    },
+    {
+     "date": "2026-01-23",
+     "type": "sell",
+     "product": "富国",
+     "note": "长线",
+     "point": 8590
+    },
+    {
+     "date": "2026-01-30",
+     "type": "sell",
+     "product": "建信",
+     "note": "长线",
+     "point": 8371
+    },
+    {
+     "date": "2026-01-30",
+     "type": "sell",
+     "product": "华夏",
+     "note": "长线",
+     "point": 8371
+    },
+    {
+     "date": "2026-04-09",
+     "type": "sell",
+     "product": "建信",
+     "note": "长线",
+     "point": 7899
+    },
+    {
+     "date": "2026-04-10",
+     "type": "sell",
+     "product": "华夏",
+     "note": "长线",
+     "point": 7969
+    },
+    {
+     "date": "2026-04-23",
+     "type": "sell",
+     "product": "建信",
+     "note": "长线",
+     "point": 8295
+    },
+    {
+     "date": "2026-05-27",
+     "type": "sell",
+     "product": "华夏",
+     "note": "长线",
+     "point": 8531
+    },
+    {
+     "date": "2026-05-27",
+     "type": "sell",
+     "product": "建信",
+     "note": "长线",
+     "point": 8531
+    },
+    {
+     "date": "2026-06-04",
+     "type": "sell",
+     "product": "建信",
+     "note": "长线",
+     "point": 8357
+    },
+    {
+     "date": "2026-06-17",
+     "type": "sell",
+     "product": "华夏",
+     "note": "长线",
+     "point": 8627
+    },
+    {
+     "date": "2026-06-25",
+     "type": "sell",
+     "product": "建信",
+     "note": "长线",
+     "point": 8938
+    }
    ],
-   "cost": {"enabled": false}
+   "levels": [
+    {
+     "kind": "support",
+     "label": "牛猫底位 4500",
+     "value": 4500
+    },
+    {
+     "kind": "support",
+     "label": "钻石坑 4800",
+     "value": 4800
+    },
+    {
+     "kind": "resistance",
+     "label": "小幅减仓位 8100",
+     "value": 8100
+    },
+    {
+     "kind": "resistance",
+     "label": "外太空 8600",
+     "value": 8600
+    },
+    {
+     "kind": "resistance",
+     "label": "牛猫顶位 9100",
+     "value": 9100
+    }
+   ],
+   "cost": {
+    "enabled": false
+   }
   },
   "000300": {
    "trades": [],
    "levels": [
-    {"kind": "support", "label": "大支撑 3030-3230", "value": 3030, "value2": 3230}
+    {
+     "kind": "support",
+     "label": "大支撑 3030-3230",
+     "value": 3030,
+     "value2": 3230
+    }
    ],
-   "cost": {"enabled": false}
+   "cost": {
+    "enabled": false
+   }
   },
   "930955": {
    "trades": [],
    "levels": [
-    {"kind": "support", "label": "第一支撑位 11250", "value": 11250},
-    {"kind": "support", "label": "第二支撑位 10700", "value": 10700},
-    {"kind": "support", "label": "第三支撑位 10130", "value": 10130},
-    {"kind": "support", "label": "最后加仓位 10000", "value": 10000}
+    {
+     "kind": "support",
+     "label": "第一支撑位 11250",
+     "value": 11250
+    },
+    {
+     "kind": "support",
+     "label": "第二支撑位 10700",
+     "value": 10700
+    },
+    {
+     "kind": "support",
+     "label": "第三支撑位 10130",
+     "value": 10130
+    },
+    {
+     "kind": "support",
+     "label": "最后加仓位 10000",
+     "value": 10000
+    }
    ],
-   "cost": {"enabled": false}
+   "cost": {
+    "enabled": false
+   }
   },
   "000510": {
    "trades": [],
    "levels": [
-    {"kind": "support", "label": "买入区间 3660-3900", "value": 3660, "value2": 3900}
+    {
+     "kind": "support",
+     "label": "买入区间 3660-3900",
+     "value": 3660,
+     "value2": 3900
+    }
    ],
-   "cost": {"enabled": false}
+   "cost": {
+    "enabled": false
+   }
   },
   "399989": {
    "trades": [],
    "levels": [
-    {"kind": "support", "label": "买入位 5900-6000", "value": 5900, "value2": 6000}
+    {
+     "kind": "support",
+     "label": "买入位 5900-6000",
+     "value": 5900,
+     "value2": 6000
+    }
    ],
-   "cost": {"enabled": false}
+   "cost": {
+    "enabled": false
+   }
   },
   "AUTD": {
    "trades": [],
    "levels": [
-    {"kind": "support", "label": "买入位 700", "value": 700},
-    {"kind": "support", "label": "买入位 810-850", "value": 810, "value2": 850}
+    {
+     "kind": "support",
+     "label": "买入位 700",
+     "value": 700
+    },
+    {
+     "kind": "support",
+     "label": "买入位 810-850",
+     "value": 810,
+     "value2": 850
+    }
    ],
-   "cost": {"enabled": false}
+   "cost": {
+    "enabled": false
+   }
   }
  }
 }
