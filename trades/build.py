@@ -427,21 +427,23 @@ def build_symbol(sym, rows, conf, eps, stale, trades_doc, changed_flag):
             continue
         mkt = close_map[d]
         rec = t.get("point")
+        # 记录点数按当日收盘四舍五入取整，与精确收盘的小数尾差属预期，不再提示"点位不一致"
         if rec is None:
             t["point"] = round(mkt, 4)
             changed_flag["v"] = True
         else:
             try:
-                if abs(float(rec) - mkt) > 0.01:
-                    warnings.append(
-                        f"买卖点 {d}（{prod}）记录点位 {fmt(rec)} 与行情收盘 {fmt(mkt)} 不一致，"
-                        f"图上按行情 {fmt(mkt)} 绘制")
+                float(rec)
             except (TypeError, ValueError):
                 t["point"] = round(mkt, 4)
                 changed_flag["v"] = True
+        try:
+            qty = int(t.get("qty") or 1)
+        except (TypeError, ValueError):
+            qty = 1
         pts.append({"date": d, "point": round(mkt, 4), "type": t.get("type"),
                     "product": prod, "note": t.get("note") or "",
-                    "rec": rec})
+                    "qty": qty, "rec": rec})
 
     # 绿色方块：最新收盘距「主位」(第一条 support) 的幅度；标签用该位自己的名称
     box = None
@@ -493,6 +495,7 @@ body{background:#ffffff;color:#24292f;font-family:'SF Mono',Consolas,'Microsoft 
   <div class="side">
     <div class="t">显示</div>
     <button id="toggleTrades" class="on" onclick="toggleTrades()">买卖点：开</button>
+    <button id="cycleFilter" onclick="cycleFilter()" title="点击切换：全部→长线→波段">类型：全部</button>
     <div class="divider"></div>
     <div class="t">品种</div><div id="symlist"></div>
   </div>
@@ -508,19 +511,38 @@ var ids = Object.keys(DATA);
 var chart = echarts.init(document.getElementById('chart'));
 var cur = ids[0];
 var showTrades = true;               // 买卖点显示开关（跨品种保持）
+var filterMode = 'all';              // 类型筛选: all / 长线 / 波段（跨品种保持）
 var ptsCache = {};                   // 每个品种的买卖点数据，供切换时复用
+// 按当前筛选模式返回可见点
+function visiblePts(){
+  var all = ptsCache[cur] || [];
+  if (filterMode === 'all') return all;
+  return all.filter(function(p){ return p.note === filterMode; });
+}
+// 把当前可见点写回图表（买卖点开关 + 类型筛选共用）
+function applyTrades(){
+  var s = chart.getOption().series || [];
+  for (var i = 0; i < s.length; i++){
+    if (s[i].id === 'trades'){
+      chart.setOption({series:[{id:'trades', data: showTrades ? visiblePts() : []}]});
+      break;
+    }
+  }
+}
 function toggleTrades(){
   showTrades = !showTrades;
   var b = document.getElementById('toggleTrades');
   b.textContent = '买卖点：' + (showTrades ? '开' : '关');
   b.className = showTrades ? 'on' : '';
-  var s = chart.getOption().series || [];
-  for (var i = 0; i < s.length; i++){
-    if (s[i].id === 'trades'){
-      chart.setOption({series:[{id:'trades', data: showTrades ? (ptsCache[cur] || []) : []}]});
-      break;
-    }
-  }
+  applyTrades();
+}
+function cycleFilter(){
+  filterMode = filterMode === 'all' ? '长线' : (filterMode === '长线' ? '波段' : 'all');
+  var label = filterMode === 'all' ? '全部' : filterMode;
+  var b = document.getElementById('cycleFilter');
+  b.textContent = '类型：' + label;
+  b.className = filterMode === 'all' ? '' : 'on';
+  applyTrades();
 }
 var GR = 176;                 // 绘图区右侧留白带宽度：各点位标签/绿色幅度框放这里，不压行情
 // 标签文字比虚线深一档，浅紫在白底上对比度不足
@@ -560,9 +582,11 @@ function render(id){
     }
   });
   var pts = (d.trades || []).map(function(t){
-    return {value:[t.date, t.point],
-      itemStyle:{color: t.type === 'buy' ? '#e5534b' : '#3fb950'},
-      product:t.product, note:t.note, tdate:t.date, tpoint:t.point,
+    var q = t.qty || 1;
+    return {value:[t.date, t.point], symbolSize:(q > 1 ? 17 : 9),
+      itemStyle:{color: t.type === 'buy' ? '#f64a7e' : '#67fbcb',
+                 borderColor:(q > 1 ? '#a3124a' : '#fff'), borderWidth:(q > 1 ? 2 : 1)},
+      product:t.product, note:t.note, qty:q, tdate:t.date, tpoint:t.point,
       kind:(t.type === 'buy' ? '买' : '卖')};
   });
   ptsCache[id] = pts;
@@ -594,13 +618,16 @@ function render(id){
       {name:'收盘', type:'line', data:d.closes, showSymbol:false,
        lineStyle:{width:1.1, color:'#1f6feb'},
        markLine:ml, markArea:ma, markPoint:{data:marks}},
-      {id:'trades', name:'买卖点', type:'scatter', data: showTrades ? pts : [], symbolSize:9, z:5,
+      {id:'trades', name:'买卖点', type:'scatter',
+       data: showTrades ? (filterMode === 'all' ? pts : pts.filter(function(p){return p.note === filterMode;})) : [],
+       symbolSize:9, z:5,
        itemStyle:{borderColor:'#fff', borderWidth:1},
        tooltip:{trigger:'item', formatter:function(p){
          var t = p.data;
          var s = t.tdate + ' ' + t.kind + ' @ ' + t.tpoint;
          if (t.product) s += '<br/>产品：' + t.product;
          if (t.note) s += '<br/>备注：' + t.note;
+         if (t.qty && t.qty > 1) s += '<br/>份数：' + t.qty;
          return s;
        }}}
     ]
