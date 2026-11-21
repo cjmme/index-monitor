@@ -2,7 +2,68 @@
  "_说明": "买卖点与关键点位（人工维护）。levels[].value 为点位（区间的下界），value2 为区间上界（不填=单线）；kind=support 表示支撑/买入（紫色虚线），resistance 表示压力/减仓（橙色虚线）；区间会画两条边界线并在中间填淡色带。绿色幅度框默认取第一条 support 计算 (最新收盘-该位)/最新收盘。trades[].point 为可选：留空则由程序按当日收盘回填；date 必须是交易日，否则该条会报错且不画点。product 只是中文备注，不做预定义清单。",
  "symbols": {
   "399606": {
-   "trades": [],
+   "trades": [
+    {
+     "date": "2017-06-30",
+     "type": "buy",
+     "product": "易方达",
+     "point": 1893
+    },
+    {
+     "date": "2017-07-31",
+     "type": "buy",
+     "product": "广发",
+     "point": 1808
+    },
+    {
+     "date": "2018-09-28",
+     "type": "buy",
+     "product": "广发",
+     "point": 1478
+    },
+    {
+     "date": "2018-10-30",
+     "type": "buy",
+     "product": "易方达",
+     "point": 1320
+    },
+    {
+     "date": "2019-12-02",
+     "type": "sell",
+     "product": "易方达",
+     "point": 1761
+    },
+    {
+     "date": "2020-02-26",
+     "type": "sell",
+     "product": "广发",
+     "point": 2301
+    },
+    {
+     "date": "2020-03-09",
+     "type": "sell",
+     "product": "易方达",
+     "point": 2208
+    },
+    {
+     "date": "2020-03-12",
+     "type": "sell",
+     "product": "广发",
+     "point": 2158
+    },
+    {
+     "date": "2024-01-10",
+     "type": "buy",
+     "product": "广发",
+     "point": 1881
+    },
+    {
+     "date": "2025-10-24",
+     "type": "sell",
+     "product": "广发",
+     "point": 3514
+    }
+   ],
    "levels": [
     {
      "kind": "support",
