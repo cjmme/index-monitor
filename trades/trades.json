@@ -541,7 +541,99 @@
    }
   },
   "399989": {
-   "trades": [],
+   "trades": [
+    {
+     "date": "2023-04-26",
+     "type": "buy",
+     "product": "华宝C",
+     "note": "波段",
+     "point": 9580
+    },
+    {
+     "date": "2023-05-10",
+     "type": "buy",
+     "product": "华宝A",
+     "note": "长线",
+     "point": 9387
+    },
+    {
+     "date": "2023-06-07",
+     "type": "buy",
+     "product": "华宝C",
+     "note": "波段",
+     "point": 8784
+    },
+    {
+     "date": "2023-07-19",
+     "type": "buy",
+     "product": "华宝A",
+     "note": "长线",
+     "point": 8420
+    },
+    {
+     "date": "2023-08-17",
+     "type": "buy",
+     "product": "华宝C",
+     "note": "波段",
+     "point": 8357
+    },
+    {
+     "date": "2023-08-22",
+     "type": "buy",
+     "product": "华宝A",
+     "note": "长线",
+     "point": 8097
+    },
+    {
+     "date": "2024-04-11",
+     "type": "buy",
+     "product": "华宝C",
+     "note": "波段",
+     "point": 6516
+    },
+    {
+     "date": "2026-01-13",
+     "type": "sell",
+     "product": "华宝C",
+     "note": "波段",
+     "point": 7713
+    },
+    {
+     "date": "2026-01-29",
+     "type": "buy",
+     "product": "华宝C",
+     "note": "波段",
+     "point": 7195
+    },
+    {
+     "date": "2026-03-23",
+     "type": "buy",
+     "product": "华宝C",
+     "note": "波段",
+     "point": 6196
+    },
+    {
+     "date": "2026-04-15",
+     "type": "sell",
+     "product": "华宝C",
+     "note": "波段",
+     "point": 6717
+    },
+    {
+     "date": "2026-06-01",
+     "type": "buy",
+     "product": "华宝C",
+     "note": "波段",
+     "point": 6181
+    },
+    {
+     "date": "2026-07-15",
+     "type": "sell",
+     "product": "华宝C",
+     "note": "波段",
+     "point": 6573
+    }
+   ],
    "levels": [
     {
      "kind": "support",
