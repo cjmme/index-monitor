@@ -1,0 +1,276 @@
+# -*- coding: utf-8 -*-
+"""每日更新的《历史最大涨幅》仪表盘（与回撤页严格对称，方向反过来）。
+
+数据源（只读，零抓取、零缓存）：
+  - common/episodes.json  : 历史涨幅行 = 本行 low → 下一行的 peak（15 品种 / 26 段）
+  - drawdown/data/state.json : 监控行 = low → rally_high / rally_high_date（回撤页同次扫描产物）
+
+口径：
+  - 历史涨幅 = 下一行 peak / 本行 low − 1（已完成的一轮，正整数）
+  - 监控涨幅 = rally_high / low − 1（谷底 → 其后最高，不受今日回调影响）
+  - 新高标签: rally_high_date == as_of（幂等，与回撤页新低对称）
+  - 突破档位: 20 / 50 / 100 / 200% 四档（对称回撤页跌破档）
+  - 归档: 涨幅页不做独立归档，统一走回撤页；此页归档按钮只复制周期 ID
+"""
+import datetime as dt
+import json
+from pathlib import Path
+
+BASE = Path(__file__).parent
+ROOT = BASE.parent
+EPISODES_FILE = ROOT / "common" / "episodes.json"
+STATE_FILE = ROOT / "drawdown" / "data" / "state.json"
+
+SRC_CN = {"tencent": "腾讯", "csindex": "中证官网", "cnindex": "国证官网",
+          "cnindex+rt": "国证官网+腾讯实时", "csindex+rt": "中证官网+腾讯实时",
+          "tencent+rt": "腾讯(实时)", "eastmoney+rt": "东财+腾讯实时",
+          "sina_hk+rt": "新浪+腾讯实时",
+          "eastmoney": "东财", "sina_hk": "新浪",
+          "nikkei": "日经官网", "yahoo": "Yahoo", "ytd": "—"}
+
+BANDS = (20, 50, 100, 200)   # 突破档位（%）
+
+
+def _is_date(d):
+    d = str(d or "")
+    return len(d) == 10 and d[4] == "-" and d[7] == "-" and d[:4].isdigit() \
+        and d[5:7].isdigit() and d[8:].isdigit()
+
+
+def _pt(v, dec=False, comma=False):
+    """点位格式化: dec 品种保留原始小数(含 dec 标记的海外小点位), 其余四舍五入取整。"""
+    if v is None:
+        return "—"
+    if dec:
+        if isinstance(v, int):
+            return str(v)
+        s = f"{round(float(v), 6):.6f}".rstrip("0")
+        return s + "0" if s.endswith(".") else s
+    n = round(float(v))
+    return f"{n:,}" if comma else str(n)
+
+
+def _band(gain_pct):
+    """当前涨幅所处档位: 返回 0/20/50/100/200（未达20%返回0）。"""
+    b = 0
+    for t in BANDS:
+        if gain_pct >= t:
+            b = t
+    return b
+
+
+def _days(lo_date, hi_date):
+    try:
+        return (dt.date.fromisoformat(hi_date) - dt.date.fromisoformat(lo_date)).days
+    except (ValueError, TypeError):
+        return 0
+
+
+def load_data():
+    """返回 (历史行, 监控行, close_by_idx, today)。两份数据源都是只读。"""
+    eps = json.loads(EPISODES_FILE.read_text(encoding="utf-8"))["episodes"]
+    state = json.loads(STATE_FILE.read_text(encoding="utf-8")) if STATE_FILE.exists() else {}
+    mon = state.get("monitor", {})
+    last_close = state.get("last_close", {})
+    today = dt.date.today().isoformat()
+
+    # 同一 idx 的收盘价相同（不同顶点 key 指向同一当日收盘），按 idx 建索引
+    close_by_idx = {}
+    for k, v in last_close.items():
+        idx = k.split("@")[0]
+        close_by_idx[idx] = v
+
+    dec_by_code = {e["code"]: bool(e.get("dec")) for e in eps}
+
+    # —— 历史行: 按 code 分组, 本行 low → 下一行 peak ——
+    groups = {}
+    for e in eps:
+        groups.setdefault(e["code"], []).append(e)
+    hist = []
+    for code, rows in groups.items():
+        for a, b in zip(rows, rows[1:]):
+            if not _is_date(a.get("low_date")) or not _is_date(b.get("peak_date")):
+                continue
+            if b["peak_date"] <= a["low_date"]:
+                continue                      # 下一峰必须在本行谷底之后
+            if not a.get("low") or not b.get("peak"):
+                continue
+            hist.append({
+                "idx": a["idx"], "code": code, "src": a.get("src"),
+                "yr": a["low_date"][:4],
+                "low_date": a["low_date"], "low": a["low"],
+                "peak_date": b["peak_date"], "peak": b["peak"],
+                "days": _days(a["low_date"], b["peak_date"]),
+                "dec": dec_by_code.get(code, False),
+                "role": "history",
+            })
+
+    # —— 监控行: 从回撤页 state 读谷底与 rally_high（零抓取）——
+    mons = []
+    for code, info in mon.items():
+        low = info.get("low")
+        rh = info.get("rally_high")
+        ld = info.get("low_date")
+        rhd = info.get("rally_high_date")
+        if not low or not _is_date(ld):
+            continue
+        # 兜底: 日线源限流导致回撤页本次未写入 rally_high 时, 用谷底自身(涨幅 0),
+        # 保证全部监控品种都有行——与回撤页"沿用缓存兜底"一致, 不误报反弹。
+        if not rh or not _is_date(rhd):
+            rh, rhd = low, ld
+        mons.append({
+            "idx": info["idx"], "code": code, "src": info.get("src"),
+            "yr": ld[:4],
+            "low_date": ld, "low": low,
+            "peak_date": rhd, "peak": rh,
+            "days": _days(ld, rhd),
+            "as_of": info.get("as_of", ""),
+            "high_date": info.get("high_date", ""),
+            "dec": dec_by_code.get(code, False),
+            "role": "monitor",
+        })
+
+    return hist, mons, close_by_idx, today
+
+
+def build_html(today):
+    hist, mons, close_by_idx, today = load_data()
+
+    # 按 code 分组: 历史行按谷底日期升序, 监控行跟在该组最后（与回撤页一致）
+    order = []
+    grouped = {}
+    for r in hist + mons:
+        c = r["code"]
+        if c not in grouped:
+            grouped[c] = []
+            order.append(c)
+        grouped[c].append(r)
+    rows = []
+    for c in order:
+        grp = grouped[c]
+        hs = sorted((r for r in grp if r["role"] == "history"), key=lambda r: r["low_date"])
+        ms = [r for r in grp if r["role"] == "monitor"]
+        rows.extend(hs + ms)
+
+    trs = []
+    for r in rows:
+        is_mon = r["role"] == "monitor"
+        lo, hi = r["low"], r["peak"]
+        gain = (hi / lo - 1) * 100 if (lo and hi) else 0.0
+        dec = r["dec"]
+        tag = ""
+
+        if is_mon:
+            # 新高: rally_high_date == as_of（幂等, 与回撤页新低对称）
+            new_high = bool(r["as_of"] and r["peak_date"] == r["as_of"])
+            band = _band(gain)
+            if new_high:
+                tag += ' <span class="tag">新高</span>'
+            # 归档按钮: 只复制周期 ID, 归档动作统一走回撤页
+            k = f'{r["idx"]}@{r["high_date"]}'
+            tag += (f' <span class="mtag archbtn" title="点击复制周期ID，再到 Actions 归档（走回撤页）：{k}"'
+                    f' onclick="arch(this,\'{k}\')">'
+                    f'<b class="m1">监控</b><b class="m2">归档</b></span>')
+            if band:
+                tag += f' <span class="btag b{band}">突破{band}%</span>'
+            row_cls = f' class="mon b{band}{" newhigh" if new_high else ""}"'
+            low_s, peak_s = _pt(lo, dec), _pt(hi, dec)
+            peak_date_s = r["peak_date"]
+        else:
+            row_cls = ""
+            low_s, peak_s = _pt(lo, dec, True), _pt(hi, dec, True)
+            peak_date_s = r["peak_date"]
+
+        lc = close_by_idx.get(r["idx"])
+        if lc:
+            cur_s = _pt(lc.get("v"), dec, not dec)
+            d = lc.get("d", "")
+            if d and d != today:
+                cur_s += f'<span class="stale">（{d}收盘）</span>'
+        else:
+            cur_s = "—"
+
+        trs.append(
+            f'<tr{row_cls}><td class="name">{r["idx"]}{tag}</td><td>{r["yr"]}</td>'
+            f'<td class="gain">{gain:.0f}%</td><td>{r["low_date"]}</td><td class="lowc">{low_s}</td>'
+            f'<td>{peak_date_s}</td><td class="peak">{peak_s}</td><td>{r["days"]}</td>'
+            f'<td class="cur">{cur_s}</td>'
+            f'<td class="code">{r["code"]}</td><td>{SRC_CN.get(r["src"],"—")}</td></tr>')
+
+    n_hist = sum(1 for r in rows if r["role"] == "history")
+    n_mon = sum(1 for r in rows if r["role"] == "monitor")
+    return f"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
+<title>历史最大涨幅 · {today}</title><style>
+body{{background:#0a0a0a;color:#ccc;font-family:'SF Mono',Consolas,'Microsoft YaHei',monospace;margin:20px}}
+h1{{font-size:19px;color:#eee}} h1 span{{color:#8b949e;font-size:13px}}
+table{{border-collapse:collapse;font-size:12.5px;width:100%}}
+th,td{{padding:4px 9px;border-bottom:1px solid #1c2128;text-align:center;white-space:nowrap}}
+th{{color:#7d8590;border-bottom:1px solid #30363d}} td.name{{text-align:left;color:#e6edf3;font-weight:bold}}
+.gain{{color:#f85149;font-weight:bold}} .cur{{color:#e3b341;font-weight:bold}}
+.peak{{color:#f85149;font-weight:bold}} .lowc{{color:#3fb950;font-weight:bold}}
+.code{{color:#8b949e}} .stale{{color:#f0883e;font-size:10px;margin-left:6px;font-weight:normal}}
+.tag{{color:#ff4d6d;font-size:11px;font-weight:bold}}
+.mon td{{background:#0d2b45;border-left:3px solid #1f6feb}}
+.mon.b20 td{{background:#2d2410;border-left-color:#d29922}}
+.mon.b50 td{{background:#33230f;border-left-color:#f0883e}}
+.mon.b100 td{{background:#3a1a17;border-left-color:#f85149}}
+.mon.b200 td{{background:#3d1226;border-left-color:#ff4d6d}}
+.mon.newhigh td{{background:#3d1226}}
+.mtag{{color:#58a6ff;font-size:11px;border:1px solid #1f6feb;border-radius:3px;padding:0 4px;margin-left:4px}}
+.mtag.archbtn{{cursor:pointer}}
+.mtag .m2{{display:none}}
+.mtag.archbtn:hover{{color:#f0883e;border-color:#f0883e}}
+.mtag.archbtn:hover .m1{{display:none}}
+.mtag.archbtn:hover .m2{{display:inline}}
+.btag{{font-size:11px;border-radius:3px;padding:0 4px;margin-left:4px}}
+.btag.b20{{color:#d29922;border:1px solid #d29922}}
+.btag.b50{{color:#f0883e;border:1px solid #f0883e}}
+.btag.b100{{color:#f85149;border:1px solid #f85149}}
+.btag.b200{{color:#ff4d6d;border:1px solid #ff4d6d}}
+.legend{{color:#7d8590;font-size:12px;margin-top:10px;line-height:1.8}}
+.tools{{margin:10px 0;display:flex;gap:10px;align-items:center}}
+.tools button{{background:#161b22;color:#8b949e;border:1px solid #30363d;
+    padding:3px 10px;border-radius:6px;cursor:pointer;font-size:11px;font-family:inherit}}
+.tools button:hover{{color:#c9d1d9;border-color:#8b949e}}
+.tools span{{color:#6e7681;font-size:11px}}
+</style></head><body>
+<h1>《历史最大涨幅》监控台 <span>更新于 {today} · 历史段 {n_hist} / 监控行 {n_mon}</span></h1>
+<div class="tools">
+  <button onclick="openActions()">打开 Actions 运行页</button>
+  <span id="tip">涨幅页不独立归档；鼠标移到监控行“监控”标签变成“归档”，点击复制周期 ID，再到回撤页的 Actions 归档即可</span>
+</div>
+<script>
+function arch(btn, id){{
+  navigator.clipboard.writeText(id).then(function(){{
+    document.getElementById('tip').textContent = '已复制：' + id + '（到 Actions → daily → archive 粘贴运行，归档走回撤页）';
+  }});
+}}
+function openActions(){{
+  window.open('https://github.com/cjmme/index-monitor/actions/workflows/daily.yml','_blank');
+}}
+</script>
+<table><tr><th>指数</th><th>最低年</th><th>最大涨幅</th><th>最低日期</th><th>最低</th><th>最高日期</th><th>最高</th><th>持续天数</th><th>今日点位</th><th>指数代码</th><th>来源</th></tr>
+{chr(10).join(trs)}
+</table>
+<p class="legend">
+<b>列口径</b>：历史行 = 本轮谷底 → 其后峰顶（来自 episodes.json 现值配对）；监控行 = 当前谷底 → 谷底之后的最高（回撤页同次扫描的 rally_high）；
+最大涨幅 = 最高/最低-1；持续天数 = 最低日期到最高日期的自然日天数；今日点位 = 最近一次收盘价。<br>
+<b>颜色</b>：涨幅/最高 = <span style="color:#f85149">红</span>，最低 = <span style="color:#3fb950">绿</span>（A 股涨红跌绿）｜
+监控行左边框与徽标按涨幅档位：<span style="color:#d29922">20%</span> /
+<span style="color:#f0883e">50%</span> / <span style="color:#f85149">100%</span> /
+<span style="color:#ff4d6d">200%</span>｜红底 + “新高” = 最新数据日创谷底以来新高。<br>
+<b>说明</b>：涨幅页只读回撤页.state 与 episodes.json，不额外抓行情；归档统一走回撤页，归档后本页自动同步新增一段历史涨幅。
+单行品种暂无历史涨幅行，每归档一次即补齐一段。
+</p></body></html>"""
+
+
+def main():
+    html = build_html(dt.date.today().isoformat())
+    out = BASE / "dashboard.html"
+    out.write_text(html, encoding="utf-8")
+    hist, mons, _, _ = load_data()
+    print(f"已生成 {out}（历史行 {len(hist)} / 监控行 {len(mons)}）")
+
+
+if __name__ == "__main__":
+    main()
