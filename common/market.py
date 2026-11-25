@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
-"""行情抓取层：多数据源（腾讯/中证官网/新浪港股/日经官网/Yahoo兜底），只取最新收盘价。
-已验证口径：腾讯/中证/新浪/日经的点位与用户表格一致。"""
+"""公共行情数据层（无涨跌方向语义）。
+- 源路由 + 符号适配（common/sources.json 为唯一真相源）
+- fetch_quotes: 按源链批量取最新收盘价
+- fetch_window: 按源链取区间日线 [(date,high,low)]
+- 纯工具: _iso/_is_date/_next_day/_norm
+被 drawdown/state.py 与 rally/scan.py 共用。"""
 import csv
 import io
 import json
@@ -15,15 +19,13 @@ from datetime import date as dt_date
 import requests
 
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"}
-DATA_DIR = Path(__file__).parent / "data"
-DATA_DIR.mkdir(exist_ok=True)
 
 
 # ---------------------------------------------------------------- 数据源路由
 # 唯一真相源: common/sources.json 的 routes = {规范code: 有序源链}
 # code 统一「市场前缀+代码」(sh/sz/hk/us/uk); 各源用 SYMBOL[src] 适配器转成自己的符号,
 # 返回 None 表示该源不支持此代码 -> 不发无效请求。
-SOURCES_FILE = Path(__file__).parent.parent / "common" / "sources.json"
+SOURCES_FILE = Path(__file__).parent / "sources.json"
 
 
 def _load_routes():
@@ -391,64 +393,20 @@ def _norm(rows):
     return out
 
 
-def scan_window(rows):
-    """全量扫描: 最高 = 区间内盘中最高(并列取最早); 最低 = 该最高日之后(含当日)的盘中最低。
-    天然保证 high_date <= low_date（回撤口径要求高点日期必旧于低点日期）。"""
-    rows = _norm(rows)
-    if not rows:
-        return None
-    i = max(range(len(rows)), key=lambda k: (rows[k][1], -k))   # 并列取最早
-    peak, peak_date = rows[i][1], rows[i][0]
-    tail = rows[i:]
-    j = min(range(len(tail)), key=lambda k: (tail[k][2], k))    # 并列取最早
-    return peak, peak_date, tail[j][2], tail[j][0]
-
-
-def _low_after(rows, high_date, cur_low=None, cur_low_date=None):
-    """取 high_date 之后(含当日)的最低, 并与 (cur_low, cur_low_date) 取更小者。
-    元组比较: 先比点位, 点位相同取日期更早的那天。"""
-    cand = [r for r in rows if r[0] >= high_date]
-    if not cand:
-        return cur_low, cur_low_date
-    lr = min(cand, key=lambda r: (r[2], r[0]))
-    if cur_low is None or (lr[2], lr[0]) < (cur_low, cur_low_date):
-        return lr[2], lr[0]
-    return cur_low, cur_low_date
-
-
-def _high_after(rows, low_date, cur_high=None, cur_high_date=None):
-    """取 low_date 之后(含当日)的盘中最高, 并与 (cur_high, cur_high_date) 取更大者。
-    元组比较: 先比点位, 点位相同取日期更早的那天。与 _low_after 对称, 供涨幅页用。"""
-    cand = [r for r in rows if r[0] >= low_date]
-    if not cand:
-        return cur_high, cur_high_date
-    hi = max(range(len(cand)), key=lambda k: (cand[k][1], -k))   # 并列取最早
-    hr = cand[hi]
-    if cur_high is None or hr[1] > cur_high or (hr[1] == cur_high and hr[0] < cur_high_date):
-        return hr[1], hr[0]
-    return cur_high, cur_high_date
-
-
-def _higher(h1, d1, h2, d2):
-    """返回两个 (点位, 日期) 中的更高者; 点位相同取日期更早的。"""
-    if h1 is None:
-        return h2, d2
-    if h2 is None:
-        return h1, d1
-    if h2 > h1 or (h2 == h1 and d2 < d1):
-        return h2, d2
-    return h1, d1
-
-
 def fetch_window(code, start, end):
     """按源链取 [start, end] 全量日线, 返回 (rows, src); 全部失败返回 (None, "")。
     日线源 T+1 更新(如国证官网)导致缺当日时, 用腾讯实时补一根当日K线, 避免 as_of 停滞;
     此时 src 追加 '+rt' 标记, 页面来源列显示本次实际用到的源。"""
+    diag = []
     for sname in src_chain(code):
         sym = SYMBOL.get(sname, lambda c: None)(code)
         if sym is None:
+            diag.append(f"{sname}:unsupported")
+            # print(f"[DIAG] kline {code} src={sname} sym=UNSUPPORTED skip")
             continue
         rows = _kline_for(sname, sym, start, end)
+        diag.append(f"{sname}:{len(rows) if rows else 0}")
+        # print(f"[DIAG] kline {code} [{start}~{end}] src={sname} sym={sym} rows={len(rows) if rows else 0}")
         if rows:
             norm, src = _norm(rows), sname
             if norm and norm[-1][0] < end:
@@ -457,7 +415,9 @@ def fetch_window(code, start, end):
                     norm.append(bar)
                     norm.sort()
                     src = sname + "+rt"
+            # print(f"[DIAG] kline {code} HIT src={src} tried={diag}")
             return norm, src
+    # print(f"[DIAG] kline {code} [{start}~{end}] ALL-MISS tried={diag}")
     return None, ""
 
 
@@ -514,18 +474,49 @@ def _cnindex_ytd(code, start, end):
     return None
 
 
+def _tencent_segments(start, end):
+    """把 [start, end] 按自然年切成小段, 每段日线数远小于 count 上限。
+
+    腾讯 fqkline 对 count=10000 返回 param error(data=[]) 导致旧代码解析异常;
+    按自然年切段后每段用 count=640, 覆盖一整年(<=250 交易日)绰绰有余。
+    """
+    s = dt_date.fromisoformat(str(start)[:10])
+    e = dt_date.fromisoformat(str(end)[:10])
+    out = []
+    cur = s
+    while cur <= e:
+        stop = min(dt_date(cur.year, 12, 31), e)
+        out.append((cur.isoformat(), stop.isoformat()))
+        if stop >= e:
+            break
+        cur = dt_date(cur.year + 1, 1, 1)
+    return out or [(str(start)[:10], str(end)[:10])]
+
+
 def _tencent_ytd(code, start, end):
-    """腾讯K线(ifzq.gtimg.cn): A股/港股/美股ETF/美股指数均可。"""
+    """腾讯K线(ifzq.gtimg.cn): 按自然年分段抓取再合并, 绕开 count 上限。"""
+    sym = TENCENT_KLINE_MAP.get(code, code.replace("rt_hk", "hk"))
     try:
-        sym = TENCENT_KLINE_MAP.get(code, code.replace("rt_hk", "hk"))
-        r = requests.get(TENCENT_KLINE_HOST,
-                         params={"param": f"{sym},day,{start},{end},10000,qfq"},
-                         headers={**UA, "Referer": "https://gu.qq.com/"}, timeout=25)
-        d = r.json().get("data", {}).get(sym, {})
-        rows = d.get("qfqday") or d.get("day") or []
-        if rows:
-            return sorted((x[0], float(x[3]), float(x[4])) for x in rows)
-    except Exception:
+        merged = {}
+        for seg_s, seg_e in _tencent_segments(start, end):
+            r = requests.get(TENCENT_KLINE_HOST,
+                             params={"param": f"{sym},day,{seg_s},{seg_e},640,qfq"},
+                             headers={**UA, "Referer": "https://gu.qq.com/"}, timeout=25)
+            data = r.json().get("data")
+            if not isinstance(data, dict):
+                # print(f"[DIAG] tencent {sym} [{seg_s}~{seg_e}] bad data "
+                #       f"type={type(data).__name__} msg={r.json().get('msg')!r}")
+                continue
+            d = data.get(sym, {}) or {}
+            rows = d.get("qfqday") or d.get("day") or []
+            for x in rows:
+                ds = str(x[0])[:10]
+                merged[ds] = (ds, float(x[3]), float(x[4]))
+        if merged:
+            return sorted(merged.values())
+        # print(f"[DIAG] tencent {sym} [{start}~{end}] ALL segments empty")
+    except Exception as e:
+        # print(f"[DIAG] tencent {code} [{start}~{end}] EXC {type(e).__name__}: {str(e)[:100]}")
         pass
     return None
 
@@ -575,6 +566,7 @@ def _yahoo_ytd(code, start, end):
                 f"?period1={int(p1)}&period2={int(p2)}&interval=1d",
                 headers=UA, timeout=8)
             if r.status_code != 200:
+                # print(f"[DIAG] yahoo {code} host={host} HTTP {r.status_code}")
                 continue
             res = r.json()["chart"]["result"][0]
             ts = res["timestamp"]
@@ -584,15 +576,16 @@ def _yahoo_ytd(code, start, end):
             if rows:
                 rows.sort()
                 return rows
-        except Exception:
+        except Exception as e:
+            # print(f"[DIAG] yahoo {code} [{start}~{end}] host={host} EXC {type(e).__name__}: {str(e)[:100]}")
             continue
     return None
 
 
 EM_SECID = {"931151": "2.931151", "930633": "2.930633", "932000": "2.932000",
             "H00922": "2.H00922", "H30533": "2.H30533", "H30470": "2.H30470",
-            "hkHSHCI": "100.HSHCI", "^TWII": "100.TWII", "^KS11": "100.KS11",
-            "^GDAXI": "100.GDAXI", "^FCHI": "100.FCHI", "^HSHCI": "100.HSHCI"}
+            "hkHSHCI": "124.HSHCI", "^TWII": "100.TWII", "^KS11": "100.KS11",
+            "^GDAXI": "100.GDAXI", "^FCHI": "100.FCHI", "^HSHCI": "124.HSHCI"}
 
 
 def _eastmoney_ytd(secid, start, end):
@@ -613,7 +606,9 @@ def _eastmoney_ytd(secid, start, end):
         if rows:
             rows.sort()
             return rows
-    except Exception:
+        # print(f"[DIAG] eastmoney {secid} [{start}~{end}] HTTP {r.status_code} klines=0 body={r.text[:100]!r}")
+    except Exception as e:
+        # print(f"[DIAG] eastmoney {secid} [{start}~{end}] EXC {type(e).__name__}: {str(e)[:100]}")
         pass
     return None
 
@@ -635,132 +630,3 @@ def _kline_for(sname, sym, start, end):
         return _yahoo_ytd(sym, start, end)
     return None
 
-
-def monitor_highs(episodes, state, today=None, rebuild=False,
-                  starts=None, fixed_peaks=None, deadline_sec=900):
-    """每个指数(按代码去重)的监控顶点及其后的最低点。
-
-    口径（唯一真相）:
-      - 监控起点 starts[code] = 该指数历史周期中最晚 low_date 的次日
-      - 最高 = 监控期内盘中最高; 最低 = 该最高日之后(含当日)的盘中最低
-        → 保证 high_date <= low_date（回撤口径: 高点日期必旧于低点日期）
-      - fixed_peaks[code] = (peak, peak_date): 该指数没有历史周期, 顶点由 episodes.json
-        固定(如中证旅游 2015 高点), 不参与"创新高"判定, 只刷新其后最低
-      - 增量: 只抓 [as_of, today]（as_of = 上次数据的实际截止日, 含当天重叠）;
-        顶点不变时取"窗口内 high_date 之后的全局最低"与缓存取更小;
-        窗口内出现更高点则更新顶点, 并把最低重置为新顶点之后的最低
-      - 缓存参与增量计算(顶点比较/低点取更小), 同时是抓取失败时的兜底展示;
-        as_of 是下次增量起点, since 变化(归档周期)时自动作废并全量重扫
-      - 新低判定交给调用方: low_date == as_of（最新数据日就是最低日）
-      - 涨幅视角共享: 同一次扫描多存 rally_high / rally_high_date = low 之后(含当日)的盘中最高,
-        供"历史最大涨幅"页直接读取, 不额外抓行情; 低点位置变化时重算, 否则取窗口与缓存更大者
-    返回 {code: {"idx","high","high_date","low","low_date","rally_high","rally_high_date",
-                 "since","as_of","src","ok"}}
-    """
-    today = today or dt_date.today().isoformat()
-    starts = starts or {}
-    fixed_peaks = fixed_peaks or {}
-    deadline = time.time() + deadline_sec
-    cache = state.setdefault("monitor", {})
-    # 兼容旧口径缓存(带 last_checked/today_low, 缺 as_of): 统一字段并标为"本次未取到数据",
-    # 避免旧字段永久残留; 一旦该品种 K 线源恢复, 下次运行会按新口径自动重算
-    for rec in cache.values():
-        if "as_of" not in rec:
-            d = rec.pop("last_checked", None)
-            rec.pop("today_low", None)
-            rec["as_of"] = min(d if _is_date(d) else today, today)
-            rec["ok"] = False
-    out, seen = {}, set()
-    for ep in episodes:
-        code = ep["code"]
-        if code in seen:
-            continue
-        seen.add(code)
-        fp = fixed_peaks.get(code)
-        since = starts.get(code) or (fp[1] if fp else None)
-        if not since:
-            continue
-        c = None if rebuild else cache.get(code)
-        if c and c.get("since") != since:
-            c = None      # 监控起点变了(收录/归档周期), 旧缓存作废, 按新起点全量重扫
-        if c and "rally_high" not in c:
-            c = None      # 旧缓存无涨幅字段: 全量重扫一次补齐, 之后走增量
-        full = c is None
-        # 增量起点 = 上次数据截止日(含当天, 重叠一天无副作用); 越界则退回全量
-        fetch_from = since if full else (c.get("as_of") or since)
-        if fetch_from > today:
-            fetch_from = since
-
-        if not full and time.time() > deadline:
-            out[code] = c
-            continue
-        rows, src = fetch_window(code, fetch_from, today)
-        if not rows:
-            if c:                       # 抓取失败: 沿用缓存, 不推进 as_of
-                c["ok"] = False
-                out[code] = c
-            continue
-        as_of = min(rows[-1][0], today)     # 防越界: 数据源给出未来日期时截断
-
-        if fp:                              # 顶点由文件固定, 只刷新其后最低
-            high, high_date = float(fp[0]), fp[1]
-            low, low_date = _low_after(rows, high_date,
-                                       None if full else c["low"],
-                                       None if full else c["low_date"])
-        elif full:                          # 无缓存: 全量扫描
-            hit = scan_window(rows)
-            if hit is None:
-                continue
-            high, high_date, low, low_date = hit
-        else:                               # 增量
-            wh_row = max(rows, key=lambda r: r[1])      # rows 已升序, 并列取最早
-            wh, whd = wh_row[1], wh_row[0]
-            if wh > c["high"]:              # 创新高: 顶点更新, 最低重置为新顶点之后
-                high, high_date = wh, whd
-                low, low_date = _low_after(rows, whd)
-            else:                           # 顶点不变: 取窗口内 high_date 之后的最低
-                high, high_date = c["high"], c["high_date"]
-                low, low_date = _low_after(rows, high_date, c["low"], c["low_date"])
-
-        if low is None or high is None:
-            if c:
-                out[code] = c
-            continue
-        # 涨幅视角(与回撤共用本次扫描): rally_high = low 之后(含当日)的盘中最高。
-        # 低点刷新(创新低 / 全量重建)时锚点变了 -> 从本窗口重算; 低点不变 -> 取窗口与缓存更大者。
-        prev_low_date = c.get("low_date") if c else None
-        rally_changed = full or (prev_low_date != low_date)
-        if rally_changed:
-            rally_high, rally_high_date = _high_after(rows, low_date)
-        else:
-            rally_high, rally_high_date = _high_after(
-                rows, low_date, c.get("rally_high"), c.get("rally_high_date"))
-        # rally 异常时兜底为谷底自身(涨幅 0), 绝不影响回撤页原有口径
-        if (rally_high is None or rally_high_date is None
-                or not _is_date(rally_high_date)
-                or not (low_date <= rally_high_date <= as_of)
-                or rally_high < low):
-            rally_high, rally_high_date = low, low_date
-        # 校验: 日期合法且 since <= high_date <= low_date <= as_of, 数值合理
-        if not (_is_date(high_date) and _is_date(low_date)
-                and since <= high_date <= low_date <= as_of and low <= high):
-            print(f"  ⚠️ {ep['idx']}: 扫描结果异常"
-                  f"(since={since} high={high}@{high_date} low={low}@{low_date} as_of={as_of}), 沿用缓存")
-            if c:
-                out[code] = c
-            continue
-        # 跳变保护: 数据源返回离谱值时沿用缓存(低点只降不升, 脏数据会被永久记住)
-        if c and not full and not fp:
-            if low < c["low"] * 0.5 or high > c["high"] * 1.5:
-                print(f"  ⚠️ {ep['idx']}: 数值跳变异常(low={low} vs {c['low']}, "
-                      f"high={high} vs {c['high']}), 沿用缓存")
-                out[code] = c
-                continue
-        rec = {"idx": ep["idx"], "high": high, "high_date": high_date,
-               "low": low, "low_date": low_date,
-               "rally_high": rally_high, "rally_high_date": rally_high_date,
-               "since": since, "as_of": as_of, "src": src, "ok": True}
-        cache[code] = rec
-        out[code] = rec
-        time.sleep(0.15)
-    return out

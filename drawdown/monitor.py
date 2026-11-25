@@ -17,22 +17,23 @@
     python3 monitor.py --no-cache         # 本次不读写缓存
     python3 monitor.py --archive "名称@顶点日期"   # 把监控周期冻结为历史周期
     python3 monitor.py --unarchive "名称@顶点日期" # 把历史周期改回监控周期
-
-归档/解档会直接改写 common/episodes.json 与 data/state.json，必须随数据快照
-一起提交回仓库，否则下次定时运行会读回旧文件、归档被回滚。周期 ID 可在仪表盘
-监控行的「归档」标签上点击复制，也支持运行时自动生成（未入库）的监控周期。
 """
 import argparse
 import datetime as dt
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import requests
 
+ROOT = Path(__file__).parent.parent
+sys.path.insert(0, str(ROOT))               # 让 common.market 可导入
 sys.path.insert(0, str(Path(__file__).parent))
-from fetcher import fetch_quotes, monitor_highs, _next_day  # noqa: E402
+from common.market import fetch_quotes, fetch_window, _next_day, _is_date  # noqa: E402
+from drawdown.state import find_drawdown  # noqa: E402  (回撤算法: 纯函数)
+from rally.scan import find_rally  # noqa: E402  (涨幅算法: 纯函数)
 from dashboard import update_snapshot, build_dashboard_html, build_digest_md  # noqa: E402
 
 BASE = Path(__file__).parent
@@ -40,6 +41,7 @@ CONFIG = json.loads((BASE / "config.json").read_text(encoding="utf-8"))
 EPISODES_FILE = BASE.parent / "common" / "episodes.json"   # 周期数据已上移到 common/ (与 trades 模块共用)
 EPISODES = json.loads(EPISODES_FILE.read_text(encoding="utf-8"))["episodes"]
 STATE_FILE = BASE / "data" / "state.json"
+RALLY_STATE_FILE = BASE.parent / "rally" / "data" / "state.json"
 REPORTS = BASE / "reports"
 
 
@@ -55,6 +57,118 @@ def load_state():
 
 def save_state(state):
     STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def load_rally_state():
+    if RALLY_STATE_FILE.exists():
+        return json.loads(RALLY_STATE_FILE.read_text(encoding="utf-8"))
+    return {}
+
+
+def save_rally_state(rally_state):
+    RALLY_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    RALLY_STATE_FILE.write_text(json.dumps(rally_state, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _migrate_cache(cache, today):
+    """兼容旧口径缓存(缺 as_of): 统一字段并标为本次未取到数据。"""
+    for rec in cache.values():
+        if "as_of" not in rec:
+            d = rec.pop("last_checked", None)
+            rec.pop("today_low", None)
+            rec["as_of"] = min(d if _is_date(d) else today, today)
+            rec["ok"] = False
+
+
+def scan_once(episodes, dd_state, rally_state, starts, fps, today,
+              rebuild=False, deadline_sec=900):
+    """A 方案核心: 每个品种只抓一次日线, 同一份 rows 喂给回撤/涨幅两个纯函数。
+
+    - 抓取起点统一: 任一页需全量(rebuild/无缓存/since变) -> since;
+      否则 min(回撤as_of, 涨幅as_of), 取更早者保证一次抓取覆盖两边增量需求。
+      极值算法幂等, 多抓的重叠区间算两遍无害; 少抓会漏报。
+    - as_of 对齐: 两页都写同一个 as_of = min(rows末日, today), 下次起点自动一致,
+      分叉一次修复后不再漂。
+    - 失败兜底: 抓不到 rows 时两页各自沿用 last-known-good, 都不推进 as_of,
+      下次仍从 min 起点重试; 谁先跑/谁失败互不影响。
+    - 算法层不抓数据、不读写 state, 顺序无关。
+
+    返回 (mon, rmon): 两份 {code: rec}, 同时原地更新两份 state 的 monitor。
+    """
+    deadline = time.time() + deadline_sec
+    dd_cache = dd_state.setdefault("monitor", {})
+    rl_cache = rally_state.setdefault("monitor", {})
+    _migrate_cache(dd_cache, today)
+    _migrate_cache(rl_cache, today)
+
+    mon, rmon = {}, {}
+    seen = set()
+    for ep in episodes:
+        code = ep["code"]
+        if code in seen:
+            continue
+        seen.add(code)
+        if not _is_date(ep.get("low_date")):
+            continue
+        fp = fps.get(code)
+        since = starts.get(code) or (fp[1] if fp else None)
+        if not since:
+            continue
+
+        dd_cached = None if rebuild else dd_cache.get(code)
+        rl_cached = None if rebuild else rl_cache.get(code)
+        # 该页"本次可用缓存": since 变了(归档/收录)则 c 作废走全量, cached 仍留作兜底
+        dd_c = dd_cached if (dd_cached and dd_cached.get("since") == since) else None
+        rl_c = rl_cached if (rl_cached and rl_cached.get("since") == since) else None
+
+        # 统一抓取起点: 任一页需全量则从头抓; 否则取两页 as_of 更早者
+        need_full = (dd_c is None or rl_c is None)
+        if need_full:
+            fetch_from = since
+        else:
+            fetch_from = min(dd_c.get("as_of") or since, rl_c.get("as_of") or since)
+        if fetch_from > today:
+            fetch_from = since
+
+        if not need_full and time.time() > deadline:
+            if dd_cached:
+                mon[code] = dd_cached
+            if rl_cached:
+                rmon[code] = rl_cached
+            continue
+
+        rows, src = fetch_window(code, fetch_from, today)
+        if not rows:
+            # 两页各自沿用缓存(last known good), 都不推进 as_of
+            fb = dd_c or dd_cached
+            if fb:
+                fb["ok"] = False
+                mon[code] = fb
+            fb = rl_c or rl_cached
+            if fb:
+                fb["ok"] = False
+                rmon[code] = fb
+            continue
+
+        as_of = min(rows[-1][0], today)     # 两页共用同一 as_of → 自动对齐
+
+        dd_rec = find_drawdown(rows, ep, fp, since, dd_c, dd_c is None, as_of, src)
+        if dd_rec:
+            dd_cache[code] = mon[code] = dd_rec
+        else:
+            fb = dd_c or dd_cached
+            if fb:
+                mon[code] = fb
+
+        rl_rec = find_rally(rows, ep, since, rl_c, rl_c is None, as_of, src)
+        if rl_rec:
+            rl_cache[code] = rmon[code] = rl_rec
+        else:
+            fb = rl_c or rl_cached
+            if fb:
+                rmon[code] = fb
+        time.sleep(0.15)
+    return mon, rmon
 
 
 # ---------------------------------------------------------------- 档位判定
@@ -180,98 +294,56 @@ def _save_episodes(eps):
     EPISODES_FILE.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
-def _days_between(start, end):
-    try:
-        return (dt.date.fromisoformat(end) - dt.date.fromisoformat(start)).days
-    except (ValueError, TypeError, KeyError):
-        return 0
-
-
-def _cache_episode(code, info, eps):
-    """把 monitor_highs() 在运行时生成的监控周期固化成一条 episodes.json 条目。"""
-    high_date, low_date = info["high_date"], info["low_date"]
-    same = [e for e in eps if e["code"] == code]
-    src = info.get("src") or next((e.get("src") for e in same if e.get("src")), None)
-    ep = {"idx": info["idx"], "code": code, "src": src,
-          "peak_date": high_date, "peak": info["high"], "yr": high_date[:4],
-          "low_date": low_date, "low": info["low"],
-          "days": _days_between(high_date, low_date),
-          "ongoing": True, "role": "monitor"}
-    dec = next((e["dec"] for e in same if e.get("dec")), None)
-    if dec:
-        ep["dec"] = dec
-    return ep
-
-
 def archive(ep_id_str, state, unarchive=False):
-    """把监控周期冻结成历史周期(或反向)。返回 (是否成功, 提示文本)。
+    """把监控周期冻结成历史周期(或反向)。返回提示文本。
 
-    页面「归档」按钮复制的是「名称@顶点日期」，其中多数周期并不在 episodes.json
-    里，而是 monitor_highs() 依据 state['monitor'] 缓存在运行时生成的监控行。
-    因此先按缓存定位 code，再把该周期就地更新或追加成 episodes.json 条目；
-    归档前用缓存的最新高低点回填，避免把过期数值冻结进历史周期。
+    找不到周期时抛 ValueError，由 CLI 层转成非零退出——否则 workflow 会静默
+    显示 success，让人误以为归档成功。错误信息里顺带给出该指数可用的周期 ID。
     """
     idx, sep, peak_date = ep_id_str.partition("@")
-    if not sep or not idx or not peak_date:
-        return False, f"周期 ID 格式应为「名称@顶点日期」，收到: {ep_id_str}"
     eps = json.loads(EPISODES_FILE.read_text(encoding="utf-8"))["episodes"]
-    cache = state.get("monitor", {})
-
-    # 1) 页面 ID 来自监控缓存的 high_date，先据此定位 code（覆盖运行时生成的周期）
-    cached = [(c, i) for c, i in cache.items()
-              if i.get("idx") == idx and i.get("high_date") == peak_date]
-    code, info = cached[0] if cached else (None, None)
-
-    # 2) 找已入库条目：按 ID + 目标角色 → 按 code + 目标角色 → 按 ID 兜底
-    want = "history" if unarchive else "monitor"
-    hit = [e for e in eps if e["idx"] == idx and e["peak_date"] == peak_date
-           and e.get("role") == want]
-    if not hit and code:
-        hit = [e for e in eps if e["code"] == code and e.get("role") == want]
+    hit = [e for e in eps if e["idx"] == idx and e["peak_date"] == peak_date]
     if not hit:
-        hit = [e for e in eps if e["idx"] == idx and e["peak_date"] == peak_date]
-    if hit:
-        ep = hit[0]
-        code = code or ep["code"]
-        if ep.get("role") == ("monitor" if unarchive else "history"):
-            return True, f"{ep_id_str} 已是{'监控' if unarchive else '历史'}周期，无需重复操作"
-    elif info:
-        if unarchive:
-            return True, f"{ep_id_str} 当前就是监控周期，无需解档"
-        ep = _cache_episode(code, info, eps)
-        eps.append(ep)                     # 运行时周期 → 追加一条历史周期
-    else:
-        return False, (f"未找到周期: {ep_id_str}（监控缓存里也没有该周期的行情数据；"
-                       "请确认 ID 与页面显示一致，或等当日数据刷新后再归档）")
-
-    # 3) 归档前回填缓存里的最新顶点/低点，保证 monitor_starts() 的新起点正确
-    if info and not unarchive:
-        ep["peak"], ep["peak_date"] = info["high"], info["high_date"]
-        ep["low"], ep["low_date"] = info["low"], info["low_date"]
-        ep["src"] = info.get("src") or ep.get("src")
-        ep["yr"] = info["high_date"][:4]
-        ep["days"] = _days_between(info["high_date"], info["low_date"])
-    ep["role"] = "monitor" if unarchive else "history"
-    ep["ongoing"] = bool(unarchive)
+        same = [e for e in eps if e["idx"] == idx]
+        msg = f"未找到周期: {ep_id_str}"
+        if not sep or not peak_date:
+            msg += "；格式应为「指数名@最高日期」（@ 后不是最低日期）"
+        elif any(e.get("low_date") == peak_date for e in same):
+            right = sorted({e["peak_date"] for e in same
+                            if e.get("low_date") == peak_date})
+            msg += (f"；{peak_date} 是【最低日期】，应填【最高日期】: "
+                    + "、".join(f"{idx}@{d}" for d in right))
+        if same:
+            ids = sorted({f"{idx}@{e['peak_date']}" for e in same})
+            msg += "；可用周期 ID: " + ", ".join(ids)
+        else:
+            msg += f"；不存在名为「{idx}」的指数，请核对名称"
+        raise ValueError(msg)
+    ep = hit[0]
+    ep["role"] = "history" if not unarchive else "monitor"
+    ep["ongoing"] = False if not unarchive else True
     if not unarchive and not ep.get("days"):
-        ep["days"] = _days_between(ep["peak_date"], ep["low_date"])
+        try:
+            ep["days"] = (dt.date.fromisoformat(ep["low_date"])
+                          - dt.date.fromisoformat(ep["peak_date"])).days
+        except (ValueError, KeyError):
+            pass
     _save_episodes(eps)
     # 清掉该代码的监控缓存, 下次运行自动从新的起点开始一轮监控
-    state.setdefault("monitor", {}).pop(code, None)
+    code = ep["code"]
+    state.get("monitor", {}).pop(code, None)
     save_state(state)
-    if unarchive:
-        return True, f"{ep_id_str} 已改回监控周期；下次运行会重新计算该指数的顶点与低点"
-    return True, (f"{ep_id_str} 已归档为历史周期；"
-                  "下次运行将从该指数最晚低点之后自动开启新的监控周期")
+    verb = "已归档为历史周期" if not unarchive else "已改回监控周期"
+    return f"{ep_id_str} {verb}；下次运行将从该指数最晚低点之后自动开启新的监控周期"
 
 
 def order_episodes(episodes, ytd_eps):
     """把同一指数的所有周期聚在一起，动态监控行插在该指数最后一条之后。
 
-    episodes.json 里后来追加的归档行常落在文件末尾（如证券公司 2020），
-    只靠「插在最后一个同名行之后」会让同名行散落两处。这里按每个指数
-    【首次出现】的顺序稳定分组，保证页面上同名行始终连续；对本来连续的
-    品种，输出顺序完全不变。同一 idx 可能有多条动态行，故用 list 不用 dict。
+    episodes.json 里后来手工追加的归档行常落在文件末尾（如深证综指 2015、
+    证券公司 2020），只靠「插在最后一个同名行之后」会让同名行散落两处。
+    这里按每个指数【首次出现】的顺序稳定分组，保证页面上同名行始终连续；
+    对本来连续的品种，输出顺序完全不变。
     """
     groups, order = {}, []
     for e in episodes:
@@ -280,7 +352,7 @@ def order_episodes(episodes, ytd_eps):
             order.append(e["idx"])
         groups[e["idx"]].append(e)
     mon_by_idx = {}
-    for e in ytd_eps:
+    for e in ytd_eps:                    # 同一 idx 可能有多条动态行，不能用字典只留一条
         mon_by_idx.setdefault(e["idx"], []).append(e)
     ordered = []
     for idx in order:
@@ -331,11 +403,11 @@ def main():
         state.pop("monitor", None)
 
     if args.archive or args.unarchive:
-        ok, msg = archive(args.archive or args.unarchive, state,
-                          unarchive=bool(args.unarchive))
-        print(msg)
-        if not ok:
-            print(f"::error::{msg}")       # 让 CI 显式失败，避免"归档没生效但 job 全绿"
+        try:
+            print(archive(args.archive or args.unarchive, state,
+                          unarchive=bool(args.unarchive)))
+        except ValueError as e:
+            print(f"[ERROR] {e}", file=sys.stderr)
             sys.exit(1)
         return
 
@@ -350,8 +422,17 @@ def main():
     fps = fixed_peaks(episodes, starts)
     mon_codes = {e["code"] for e in episodes if e["role"] == "monitor"}
     src_by_code = {e["code"]: e.get("src") for e in episodes}
-    mon = monitor_highs(episodes, state, rebuild=args.rebuild, starts=starts,
-                        fixed_peaks=fps)
+
+    # A 方案: 一次抓取喂两边。每个品种只 fetch_window 一次, 同一份 rows 分别算
+    # 回撤(顶点→其后最低)与涨幅(全局最低→其后最高), 写两份独立 state。
+    # 抓取起点由编排层统一算 min(两页 as_of), as_of 对齐, 顺序无关。
+    today = dt.date.today().isoformat()
+    rally_state = load_rally_state()
+    if args.no_cache:
+        rally_state.pop("monitor", None)
+    mon, rmon = scan_once(episodes, state, rally_state, starts, fps, today,
+                          rebuild=args.rebuild)
+    print(f"涨幅监控行: {len(rmon)} 个")
 
     ytd_eps = []
     for code, info in mon.items():
@@ -411,7 +492,10 @@ def main():
         ld, ao = info.get("low_date"), info.get("as_of")
         if ld and ao and ld == ao:
             new_low[f"{info['idx']}@{info['high_date']}"] = True
+    # 涨幅页的"今日点位"列复用同一份收盘快照(一次抓取)
+    rally_state["last_close"] = state.get("last_close", {})
     save_state(state)
+    save_rally_state(rally_state)
 
     REPORTS.mkdir(exist_ok=True)
     (REPORTS / f"{dt.date.today()}.md").write_text(build_report_md(rows, thresholds), encoding="utf-8")

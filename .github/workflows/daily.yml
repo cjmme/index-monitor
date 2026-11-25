@@ -3,7 +3,7 @@ name: daily
 # 每日盘后流程（北京时间 18:17，交易日）：
 #   STEP1  six-worth/ 生成器（SCT_DRY_RUN=1，只产出消息不推送）
 #   STEP2  drawdown/ 回撤监控（--out-file 只产出消息）
-#   STEP2A rally/  历史最大涨幅（只读回撤 state + episodes, 零抓取）
+#   STEP2A rally/  历史最大涨幅（state 由 STEP2 一次抓取喂两边生成, 本步只渲染 HTML）
 #   STEP2B trades/ 买卖点图表（增量抓取行情, 生成浅色图表页）
 #   STEP3  数据快照 commit 回本仓库（six-worth/data + drawdown/data + trades/data）
 #   STEP4  build_combined.py 合成单页，发布到 index-monitor-pages
@@ -78,7 +78,7 @@ jobs:
           fi
           python3 drawdown/monitor.py --out-file /tmp/dd_msg.md
 
-      # ---- STEP2A: 历史最大涨幅（只读回撤 state + episodes，零抓取，生成 rally/dashboard.html）----
+      # ---- STEP2A: 历史最大涨幅（state 已在 STEP2 一次抓取中生成，本步只读并渲染 rally/dashboard.html）----
       - name: STEP2A 生成历史最大涨幅页
         run: python3 rally/build.py
 

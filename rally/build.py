@@ -3,12 +3,12 @@
 
 数据源（只读，零抓取、零缓存）：
   - common/episodes.json  : 历史涨幅行 = 本行 low → 下一行的 peak（15 品种 / 26 段）
-  - drawdown/data/state.json : 监控行 = low → rally_high / rally_high_date（回撤页同次扫描产物）
+  - rally/data/state.json : 监控行 = low → high / high_date（涨幅页独立 state，由 monitor.py 一次抓取喂两边生成）
 
 口径：
   - 历史涨幅 = 下一行 peak / 本行 low − 1（已完成的一轮，正整数）
-  - 监控涨幅 = rally_high / low − 1（谷底 → 其后最高，不受今日回调影响）
-  - 新高标签: rally_high_date == as_of（幂等，与回撤页新低对称）
+  - 监控涨幅 = high / low − 1（监控期全局最低 → 其后最高，不受今日回调影响）
+  - 新高标签: high_date == as_of（幂等，与回撤页新低对称）
   - 突破档位: 20 / 50 / 100 / 200% 四档（对称回撤页跌破档）
   - 归档: 涨幅页不做独立归档，统一走回撤页；此页归档按钮只复制周期 ID
 """
@@ -19,7 +19,8 @@ from pathlib import Path
 BASE = Path(__file__).parent
 ROOT = BASE.parent
 EPISODES_FILE = ROOT / "common" / "episodes.json"
-STATE_FILE = ROOT / "drawdown" / "data" / "state.json"
+STATE_FILE = ROOT / "rally" / "data" / "state.json"
+DD_STATE_FILE = ROOT / "drawdown" / "data" / "state.json"   # 仅用于补齐抓不到行情的海外品种占位行
 
 SRC_CN = {"tencent": "腾讯", "csindex": "中证官网", "cnindex": "国证官网",
           "cnindex+rt": "国证官网+腾讯实时", "csindex+rt": "中证官网+腾讯实时",
@@ -72,6 +73,9 @@ def load_data():
     state = json.loads(STATE_FILE.read_text(encoding="utf-8")) if STATE_FILE.exists() else {}
     mon = state.get("monitor", {})
     last_close = state.get("last_close", {})
+    # 回撤 state 仅用于补齐: 海外品种日线源限流时涨幅 state 无记录, 用回撤 low 生成涨幅 0 占位行
+    dd_state = json.loads(DD_STATE_FILE.read_text(encoding="utf-8")) if DD_STATE_FILE.exists() else {}
+    dd_mon = dd_state.get("monitor", {})
     today = dt.date.today().isoformat()
 
     # 同一 idx 的收盘价相同（不同顶点 key 指向同一当日收盘），按 idx 建索引
@@ -105,16 +109,17 @@ def load_data():
                 "role": "history",
             })
 
-    # —— 监控行: 从回撤页 state 读谷底与 rally_high（零抓取）——
+    # —— 监控行: 从涨幅页自己的 state 读 low 与其后最高（零抓取）——
+    # 涨幅 low = 监控期全局最低, 由 rally/scan.py 独立扫描, 不蹭回撤 low
     mons = []
     for code, info in mon.items():
         low = info.get("low")
-        rh = info.get("rally_high")
+        rh = info.get("high")
         ld = info.get("low_date")
-        rhd = info.get("rally_high_date")
+        rhd = info.get("high_date")
         if not low or not _is_date(ld):
             continue
-        # 兜底: 日线源限流导致回撤页本次未写入 rally_high 时, 用谷底自身(涨幅 0),
+        # 兜底: 日线源限流导致本次未写入 high 时, 用谷底自身(涨幅 0),
         # 保证全部监控品种都有行——与回撤页"沿用缓存兜底"一致, 不误报反弹。
         if not rh or not _is_date(rhd):
             rh, rhd = low, ld
@@ -124,6 +129,28 @@ def load_data():
             "low_date": ld, "low": low,
             "peak_date": rhd, "peak": rh,
             "days": _days(ld, rhd),
+            "as_of": info.get("as_of", ""),
+            "high_date": info.get("high_date", ""),
+            "dec": dec_by_code.get(code, False),
+            "role": "monitor",
+        })
+
+    # 补齐: 回撤 state 有、但涨幅 state 完全没有的品种(海外源限流), 用回撤 low 占位(涨幅 0)。
+    # 待源恢复后 rally scan 会用正确的全局最低覆盖该记录, 占位行自动消失。
+    have = {m["code"] for m in mons}
+    for code, info in dd_mon.items():
+        if code in have:
+            continue
+        low = info.get("low")
+        ld = info.get("low_date")
+        if not low or not _is_date(ld):
+            continue
+        mons.append({
+            "idx": info["idx"], "code": code, "src": info.get("src"),
+            "yr": ld[:4],
+            "low_date": ld, "low": low,
+            "peak_date": ld, "peak": low,
+            "days": 0,
             "as_of": info.get("as_of", ""),
             "high_date": info.get("high_date", ""),
             "dec": dec_by_code.get(code, False),
@@ -161,7 +188,7 @@ def build_html(today):
         tag = ""
 
         if is_mon:
-            # 新高: rally_high_date == as_of（幂等, 与回撤页新低对称）
+            # 新高: high_date == as_of（幂等, 与回撤页新低对称）
             new_high = bool(r["as_of"] and r["peak_date"] == r["as_of"])
             band = _band(gain)
             if new_high:
@@ -253,13 +280,13 @@ function openActions(){{
 {chr(10).join(trs)}
 </table>
 <p class="legend">
-<b>列口径</b>：历史行 = 本轮谷底 → 其后峰顶（来自 episodes.json 现值配对）；监控行 = 当前谷底 → 谷底之后的最高（回撤页同次扫描的 rally_high）；
+<b>列口径</b>：历史行 = 本轮谷底 → 其后峰顶（来自 episodes.json 现值配对）；监控行 = 监控期全局最低 → 其后最高（涨幅页独立扫描，不蹭回撤谷底）；
 最大涨幅 = 最高/最低-1；持续天数 = 最低日期到最高日期的自然日天数；今日点位 = 最近一次收盘价。<br>
 <b>颜色</b>：涨幅/最高 = <span style="color:#f85149">红</span>，最低 = <span style="color:#3fb950">绿</span>（A 股涨红跌绿）｜
 监控行左边框与徽标按涨幅档位：<span style="color:#d29922">20%</span> /
 <span style="color:#f0883e">50%</span> / <span style="color:#f85149">100%</span> /
 <span style="color:#ff4d6d">200%</span>｜红底 + “新高” = 最新数据日创谷底以来新高。<br>
-<b>说明</b>：涨幅页只读回撤页.state 与 episodes.json，不额外抓行情；归档统一走回撤页，归档后本页自动同步新增一段历史涨幅。
+<b>说明</b>：涨幅页读自己的 rally/data/state.json 与 episodes.json，不额外抓行情（与回撤页共用同一次抓取的缓存）；归档统一走回撤页，归档后本页自动同步新增一段历史涨幅。
 单行品种暂无历史涨幅行，每归档一次即补齐一段。
 </p></body></html>"""
 
