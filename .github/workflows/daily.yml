@@ -3,6 +3,7 @@ name: daily
 # 每日盘后流程（北京时间 18:17，交易日）：
 #   STEP1  six-worth/ 生成器（SCT_DRY_RUN=1，只产出消息不推送）
 #   STEP2  drawdown/ 回撤监控（--out-file 只产出消息）
+#   STEP2A rally/  历史最大涨幅（只读回撤 state + episodes, 零抓取）
 #   STEP2B trades/ 买卖点图表（增量抓取行情, 生成浅色图表页）
 #   STEP3  数据快照 commit 回本仓库（six-worth/data + drawdown/data + trades/data）
 #   STEP4  build_combined.py 合成单页，发布到 index-monitor-pages
@@ -77,6 +78,10 @@ jobs:
           fi
           python3 drawdown/monitor.py --out-file /tmp/dd_msg.md
 
+      # ---- STEP2A: 历史最大涨幅（只读回撤 state + episodes，零抓取，生成 rally/dashboard.html）----
+      - name: STEP2A 生成历史最大涨幅页
+        run: python3 rally/build.py
+
       # ---- STEP2B: 买卖点图表（增量抓行情，生成 trades/dashboard.html）----
       - name: STEP2B 生成买卖点图表
         run: python3 trades/build.py
@@ -91,8 +96,6 @@ jobs:
           for d in six-worth/data drawdown/data trades/data; do
             [ -d "$d" ] && git add "$d"
           done
-          # 归档/解档会改写 common/episodes.json, 必须随快照一起提交; 否则下次运行读回旧文件, 归档被回滚
-          [ -f common/episodes.json ] && git add common/episodes.json
           if git diff --cached --quiet; then
             echo "数据无变化，跳过提交"
           else
@@ -123,7 +126,7 @@ jobs:
           set -e
           # HTTPS + 专用 token：origin 自带凭据，clone 与 push 都走 HTTPS，无需 SSH key
           git clone --depth 1 "https://x-access-token:${PAGES_TOKEN}@github.com/${PAGES_REPO}.git" pages_repo
-          python3 build_combined.py pages_repo/ six-worth/index.html drawdown/dashboard.html trades/dashboard.html
+          python3 build_combined.py pages_repo/ six-worth/index.html drawdown/dashboard.html rally/dashboard.html trades/dashboard.html
           rm -f pages_repo/page-a.html pages_repo/page-b.html   # 清理早期命名的残留
           cd pages_repo
           git config user.name "chart-bot"
