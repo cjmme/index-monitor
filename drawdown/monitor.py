@@ -84,9 +84,10 @@ def scan_once(episodes, dd_state, rally_state, starts, fps, today,
               rebuild=False, deadline_sec=900):
     """A 方案核心: 每个品种只抓一次日线, 同一份 rows 喂给回撤/涨幅两个纯函数。
 
-    - 抓取起点统一: 任一页需全量(rebuild/无缓存/since变) -> since;
-      否则 min(回撤as_of, 涨幅as_of), 取更早者保证一次抓取覆盖两边增量需求。
-      极值算法幂等, 多抓的重叠区间算两遍无害; 少抓会漏报。
+    - 抓取起点统一: 涨幅四段链(全局最低→其后最高→再跌→再涨)是全局极值,
+      必须基于 since 起的完整历史定位, 无法用增量窗口恢复。故每次都从 since
+      全量抓取一次, 同一份 rows 喂回撤/涨幅两边。全量极值幂等、不依赖缓存起点,
+      天然免疫"起点漂移"; as_of 写同一个值保持两页对齐。
     - as_of 对齐: 两页都写同一个 as_of = min(rows末日, today), 下次起点自动一致,
       分叉一次修复后不再漂。
     - 失败兜底: 抓不到 rows 时两页各自沿用 last-known-good, 都不推进 as_of,
@@ -117,20 +118,16 @@ def scan_once(episodes, dd_state, rally_state, starts, fps, today,
 
         dd_cached = None if rebuild else dd_cache.get(code)
         rl_cached = None if rebuild else rl_cache.get(code)
-        # 该页"本次可用缓存": since 变了(归档/收录)则 c 作废走全量, cached 仍留作兜底
+        # since 变了(归档/收录)则旧缓存作废, 不作兜底; 否则留作抓取失败时的 last-known-good
         dd_c = dd_cached if (dd_cached and dd_cached.get("since") == since) else None
         rl_c = rl_cached if (rl_cached and rl_cached.get("since") == since) else None
 
-        # 统一抓取起点: 任一页需全量则从头抓; 否则取两页 as_of 更早者
-        need_full = (dd_c is None or rl_c is None)
-        if need_full:
-            fetch_from = since
-        else:
-            fetch_from = min(dd_c.get("as_of") or since, rl_c.get("as_of") or since)
+        # 涨幅四段链每次从 since 全量抓, 无需缓存起点判断; c 仅留作抓取失败兜底。
+        fetch_from = since
         if fetch_from > today:
             fetch_from = since
 
-        if not need_full and time.time() > deadline:
+        if time.time() > deadline:
             if dd_cached:
                 mon[code] = dd_cached
             if rl_cached:
@@ -152,7 +149,8 @@ def scan_once(episodes, dd_state, rally_state, starts, fps, today,
 
         as_of = min(rows[-1][0], today)     # 两页共用同一 as_of → 自动对齐
 
-        dd_rec = find_drawdown(rows, ep, fp, since, dd_c, dd_c is None, as_of, src)
+        # 每次都是 since 起的全量 rows, 两页都走全量分支(full=True), 不读增量缓存。
+        dd_rec = find_drawdown(rows, ep, fp, since, dd_c, True, as_of, src)
         if dd_rec:
             dd_cache[code] = mon[code] = dd_rec
         else:
@@ -160,7 +158,9 @@ def scan_once(episodes, dd_state, rally_state, starts, fps, today,
             if fb:
                 mon[code] = fb
 
-        rl_rec = find_rally(rows, ep, since, rl_c, rl_c is None, as_of, src)
+        # 涨幅独立算四段链(全局最低→最高→再跌→再涨), low=起涨点 L2, high=本波峰值 H2。
+        # 不再同步回撤谷底 —— 两页口径不同, 各算各的, 共享同一份 rows。
+        rl_rec = find_rally(rows, ep, since, rl_c, True, as_of, src)
         if rl_rec:
             rl_cache[code] = rmon[code] = rl_rec
         else:
