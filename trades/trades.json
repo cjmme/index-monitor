@@ -576,6 +576,13 @@
      "product": "华夏",
      "note": "波段",
      "point": 4018
+    },
+    {
+     "date": "2026-11-25",
+     "type": "buy",
+     "product": "华夏",
+     "note": "波段",
+     "point": 3898
     }
    ],
    "levels": [
