@@ -26,6 +26,7 @@ PAGE_META = [
     ("rally", "历史最大涨幅", "rally-dashboard.html"),
     ("trades", "买卖点", "trades-dashboard.html"),
     ("etf-share", "ETF份额追踪", "etf-share-dashboard.html"),
+    ("fed", "美联储利率", "fed-dashboard.html"),
 ]
 
 SHELL = """<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">

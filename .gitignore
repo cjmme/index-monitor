@@ -11,6 +11,7 @@ drawdown/reports/
 rally/dashboard.html
 trades/dashboard.html
 etf-share/dashboard.html
+fed/dashboard.html
 six-worth/out/
 msg.md
 

@@ -1,0 +1,45 @@
+{
+  "_doc": "Polymarket 美联储/利率预测市场监控。只看当日概率，不做历史曲线。分类靠关键词评分（非写死标题），跨年自动适配。",
+  "api": {
+    "base": "https://gamma-api.polymarket.com",
+    "tags": ["fed", "federal-reserve", "fed-interest-rates", "interest-rates", "fed-rate", "us-federal-reserve"],
+    "search_queries": ["fed rate", "federal reserve", "fomc"],
+    "limit": 100,
+    "min_volume": 500,
+    "timeout": 25
+  },
+  "categories": [
+    {
+      "key": "meeting",
+      "name": "FOMC 会议利率决议",
+      "color": "#1f6feb",
+      "all": ["fed", "decision in"],
+      "any": ["decision in", "fomc", "meeting"],
+      "exclude": ["how many", "end of", "before 20", "yield", "emergency"]
+    },
+    {
+      "key": "path",
+      "name": "全年利率路径",
+      "color": "#8957e5",
+      "all": ["fed"],
+      "any": ["how many", "end of", "hit before", "cut by", "another", "rate cut by", "rate hike", "decisions ("],
+      "exclude": ["yield", "decision in", "emergency"]
+    },
+    {
+      "key": "yield",
+      "name": "美债收益率",
+      "color": "#d29922",
+      "all": ["yield"],
+      "any": ["10-year", "30-year", "5-year", "2-year", "treasury"],
+      "exclude": []
+    },
+    {
+      "key": "other",
+      "name": "其他利率相关",
+      "color": "#8b949e",
+      "all": [],
+      "any": ["fed", "fomc", "rate cut", "rate hike", "interest rate"],
+      "exclude": []
+    }
+  ]
+}
