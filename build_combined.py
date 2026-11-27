@@ -21,6 +21,7 @@ PAGE_META = [
     ("drawdown", "历史最大回撤", "drawdown-monitor.html"),
     ("rally", "历史最大涨幅", "rally-dashboard.html"),
     ("trades", "买卖点", "trades-dashboard.html"),
+    ("etf-share", "ETF份额追踪", "etf-share-dashboard.html"),
 ]
 
 SHELL = """<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">

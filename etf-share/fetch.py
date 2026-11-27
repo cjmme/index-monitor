@@ -1,0 +1,276 @@
+# -*- coding: utf-8 -*-
+"""ETF 份额追踪 - 数据抓取层（只依赖 requests，workflow 无需装 akshare）。
+
+数据源（均为交易所官方"基金规模/清算后数据"）：
+  - 上交所: query.sse.com.cn/commonQuery.do (sqlId=...ETFGM_SEARCH_L)
+        TOT_VOL 单位为"万份"，×10000 = 份。支持按 STAT_DATE 查历史，稳定。
+  - 深交所: fund.szse.cn/api/report/ShowReport (CATALOGID=1000_lf) 当前快照。
+        深市历史逐日接口不稳定，本地/网络受限时失败即跳过，沿用已落盘历史。
+
+落盘 data/shares/{code}.csv: date,shares 两列（份额单位：份，整数）。
+每只 ETF 一个文件，每日只 append 新行，git diff 清晰、失败品种不动、原子写。
+
+用法:
+  python3 fetch.py                 # 增量抓到今天
+  python3 fetch.py --days 240      # 指定保留最近 N 个交易日
+  python3 fetch.py --rebuild       # 忽略已有, 全量重抓最近 N 个交易日
+"""
+import argparse
+import csv
+import datetime as dt
+import json
+import os
+import re
+import time
+import urllib.request
+from pathlib import Path
+
+import requests
+
+BASE = Path(__file__).parent
+ROOT = BASE.parent
+CONF = json.loads((BASE / "config.json").read_text(encoding="utf-8"))
+DATA_DIR = BASE / "data" / "shares"
+HISTORY_DAYS = CONF.get("history_days", 240)
+
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/88.0"}
+SSE_URL = "https://query.sse.com.cn/commonQuery.do"
+SSE_SQLID = "COMMON_SSE_ZQPZ_ETFZL_XXPL_ETFGM_SEARCH_L"
+SZSE_URL = "https://fund.szse.cn/api/report/ShowReport/data"
+
+
+def all_codes():
+    out = {}
+    for g in CONF["groups"]:
+        for f in g["funds"]:
+            out[f["code"]] = f["market"]
+    return out
+
+
+def load_shares():
+    """读 data/shares/*.csv → {code: {date: 份额(份)}}。"""
+    out = {}
+    if not DATA_DIR.exists():
+        return out
+    for p in sorted(DATA_DIR.glob("*.csv")):
+        code = p.stem
+        m = {}
+        try:
+            with p.open(newline="", encoding="utf-8") as f:
+                for row in csv.DictReader(f):
+                    d = row.get("date", "")
+                    try:
+                        m[d] = float(row["shares"])
+                    except (ValueError, TypeError, KeyError):
+                        continue
+        except Exception:
+            continue
+        out[code] = m
+    return out
+
+
+def save_shares(obj):
+    """每只 ETF 一个 CSV(date,shares)，原子写；份额取整消除浮点尾数。"""
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    for code, m in obj.items():
+        p = DATA_DIR / (code + ".csv")
+        tmp = p.with_suffix(".csv.tmp")
+        with tmp.open("w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["date", "shares"])
+            for d in sorted(m):
+                w.writerow([d, int(round(m[d]))])
+        os.replace(tmp, p)
+
+
+def recent_trade_dates(n, today=None):
+    """最近 n 个自然日里的周一~周五(交易日近似)。真实休市日接口返回空会自动跳过。"""
+    today = today or dt.date.today()
+    days = []
+    d = today
+    while len(days) < n:
+        if d.weekday() < 5:
+            days.append(d.isoformat())
+        d -= dt.timedelta(days=1)
+    return list(reversed(days))
+
+
+def fetch_sse_day(date_iso, want_codes, retries=2):
+    """抓上交所某日份额。date_iso='YYYY-MM-DD'。返回 {code: 份额(份)}。"""
+    params = {
+        "isPagination": "true", "pageHelp.pageSize": "10000",
+        "pageHelp.pageNo": "1", "pageHelp.beginPage": "1",
+        "pageHelp.cacheSize": "1", "pageHelp.endPage": "1",
+        "sqlId": SSE_SQLID, "STAT_DATE": date_iso,
+    }
+    h = {**UA, "Referer": "https://www.sse.com.cn/"}
+    for attempt in range(retries):
+        try:
+            r = requests.get(SSE_URL, params=params, headers=h, timeout=25)
+            rows = r.json().get("result") or []
+            if not rows:
+                return {}  # 非交易日 / 无数据
+            out = {}
+            for row in rows:
+                code = str(row.get("SEC_CODE", "")).zfill(6)
+                if code in want_codes and row.get("TOT_VOL") not in (None, ""):
+                    out[code] = int(round(float(row["TOT_VOL"]) * 10000))  # 万份 -> 份(整数)
+            return out
+        except Exception:
+            if attempt + 1 < retries:
+                time.sleep(1.5)
+    return {}
+
+
+def fetch_szse_snapshot(retries=2):
+    """抓深交所当前份额快照。返回 ({code: 份额(份)}, 统计日期)。失败返回 ({}, None)。"""
+    # 先取基金列表(分页), 找到目标代码的 dqgm 链接参数
+    h = {**UA, "Referer": "https://fund.szse.cn/marketdata/fundslist/index.html"}
+    params = {"SHOWTYPE": "JSON", "CATALOGID": "1000_lf", "TABKEY": "tab1",
+              "random": "0.5", "PAGENO": "1", "PAGESIZE": "2000"}
+    for attempt in range(retries):
+        try:
+            r = requests.get(SZSE_URL, params=params, headers=h, timeout=25)
+            blocks = r.json()
+            data = []
+            subname = ""
+            for blk in blocks:
+                data.extend(blk.get("data") or [])
+                subname = blk.get("metadata", {}).get("subname") or subname
+            out = {}
+            for row in data:
+                m = re.search(r"a-param='([^']+)'", str(row.get("dqgm", "")))
+                code_m = re.search(r"(\d{6})", str(row.get("sys_key", "")))
+                if not m or not code_m:
+                    continue
+                code = code_m.group(1)
+                # dqgm 的 a-param 是相对路径, 二次取数
+                try:
+                    q = requests.get("https://fund.szse.cn/api/report/" + m.group(1).lstrip("/"),
+                                     headers=h, timeout=15).json()
+                    val = None
+                    for blk in q:
+                        dd = blk.get("data") or []
+                        if dd:
+                            for k, v in dd[0].items():
+                                if "规模" in k or "份额" in k:
+                                    try:
+                                        val = float(str(v).replace(",", ""))
+                                        break
+                                    except (ValueError, TypeError):
+                                        pass
+                        if val is not None:
+                            break
+                    if val is not None:
+                        out[code] = val
+                except Exception:
+                    continue
+            return out, subname
+        except Exception:
+            if attempt + 1 < retries:
+                time.sleep(1.5)
+    return {}, None
+
+
+def fetch_tencent_shares(codes, retries=2):
+    """腾讯行情字段[72]=基金份额(份), 作为深市当日快照兜底。返回 {code: 份额(份)}。"""
+    if not codes:
+        return {}
+    syms = [("sh" if c.startswith(("5", "6")) else "sz") + c for c in codes]
+    url = "https://qt.gtimg.cn/q=" + ",".join(syms)
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            raw = urllib.request.urlopen(req, timeout=15).read().decode("gbk", "ignore")
+            out = {}
+            for line in raw.split(";"):
+                m = re.search(r'v_\w+="([^"]*)"', line)
+                if not m:
+                    continue
+                f = m.group(1).split("~")
+                if len(f) > 72:
+                    try:
+                        v = float(f[72])
+                        if v > 1e7:  # 份额量级过滤
+                            out[f[2]] = v
+                    except ValueError:
+                        pass
+            return out
+        except Exception:
+            if attempt + 1 < retries:
+                time.sleep(1)
+    return {}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--days", type=int, default=HISTORY_DAYS)
+    ap.add_argument("--rebuild", action="store_true")
+    args = ap.parse_args()
+
+    codes = all_codes()
+    sh_codes = {c for c, m in codes.items() if m == "sh"}
+    sz_codes = {c for c, m in codes.items() if m == "sz"}
+    shares = load_shares()
+    for c in codes:
+        shares.setdefault(c, {})
+
+    # 增量: 日常只抓最近 LOOKBACK 个自然日(覆盖补数据/跨天/周末), 历史靠落盘累积。
+    # rebuild 时从头抓 args.days 个自然日。这样 workflow 每天仅抓数秒, 不会全量重扫。
+    if args.rebuild:
+        dates = recent_trade_dates(args.days)
+    else:
+        dates = recent_trade_dates(10)  # 最近10个自然日 ≈ 7个交易日
+        # 已有完整数据的日期跳过(若多数 code 已有该日则跳过)
+        dates = [d for d in dates
+                 if sum(1 for c in sh_codes if d in shares.get(c, {})) < len(sh_codes) * 0.8]
+
+    t0 = time.time()
+    got_days = 0
+    for d in dates:
+        row = fetch_sse_day(d, sh_codes)
+        if not row:
+            continue
+        for c, v in row.items():
+            shares[c][d] = v
+        got_days += 1
+    # 截取最近 N 天
+    keep = set(recent_trade_dates(args.days))
+    for c in shares:
+        shares[c] = {d: v for d, v in shares[c].items() if d in keep}
+
+    # 深市快照: 优先深交所官方接口; 失败则用腾讯行情字段[72]兜底当日份额
+    if sz_codes:
+        snap, sdate = fetch_szse_snapshot()
+        # 用最近交易日(上交所最后日期)作 key, 与沪市对齐; 无则用今天
+        sse_dates = sorted({d for c in sh_codes for d in shares.get(c, {})})
+        key_today = sse_dates[-1] if sse_dates else dt.date.today().isoformat()
+        if snap and sdate:
+            key = sdate if re.match(r"\d{4}-\d{2}-\d{2}", sdate) else key_today
+            for c, v in snap.items():
+                if c in sz_codes:
+                    shares[c][key] = int(round(v))
+            print(f"深市快照(深交所): {len([c for c in snap if c in sz_codes])} 只 @ {key}")
+        else:
+            tx = fetch_tencent_shares(sz_codes)
+            if tx:
+                for c, v in tx.items():
+                    # 腾讯只提供当日单点快照: 清掉旧的腾讯快照点, 只留最新一个,
+                    # 避免跨天累积出无意义的单点历史(真正历史由深交所接口补)。
+                    old = {d for d in shares.get(c, {}) if len(shares[c]) == 1}
+                    for d in old:
+                        shares[c].pop(d, None)
+                    shares[c][key_today] = int(round(v))
+                print(f"深市快照(腾讯兜底): {len(tx)} 只 @ {key_today}")
+            else:
+                print("深市快照抓取失败, 沿用已落盘历史")
+
+    save_shares(shares)
+    n_dates = len(keep & {d for c in shares for d in shares[c]})
+    total = sum(len(v) for v in shares.values())
+    print(f"抓取完成: 上交所新增 {got_days} 个交易日, 共 {total} 条份额记录, "
+          f"覆盖 {n_dates} 个日期, 耗时 {time.time()-t0:.1f}s")
+
+
+if __name__ == "__main__":
+    main()
