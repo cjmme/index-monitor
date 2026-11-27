@@ -15,6 +15,10 @@
 import sys
 from pathlib import Path
 
+# 方案A: ECharts 抽成公共文件，所有子页面共享一份（浏览器只缓存一次）
+ROOT = Path(__file__).resolve().parent
+VENDOR_JS = ROOT / "common" / "vendor" / "echarts.min.js"
+
 # (目录关键字, Tab 显示名, 输出文件名)
 PAGE_META = [
     ("six-worth", "六值指数", "six-worth-chart.html"),
@@ -74,6 +78,9 @@ def meta_for(path):
 def build(out_dir, pages):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    # 方案A: 把公共 ECharts 复制到输出目录，子页面用 <script src="echarts.min.js"> 引用
+    if VENDOR_JS.exists():
+        (out / "echarts.min.js").write_bytes(VENDOR_JS.read_bytes())
     items = []
     for p in pages:
         key, name, fname = meta_for(p)

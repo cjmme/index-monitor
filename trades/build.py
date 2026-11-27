@@ -712,20 +712,18 @@ window.addEventListener('resize', function(){ chart.resize(); updateBand(); });
 
 
 VENDOR_JS = ROOT / "common" / "vendor" / "echarts.min.js"
+ECHARTS_LOCAL = '<script src="echarts.min.js"></script>'
 CDN_FALLBACK = (
-    '<script src="https://cdn.staticfile.org/echarts/5.5.0/echarts.min.js"></script>'
     '<script>if (typeof echarts === "undefined") {'
-    'document.write(\'<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/'
-    'dist/echarts.min.js"><\\/script>\');}</script>'
+    'document.write(\'<script src="https://cdn.staticfile.org/echarts/5.5.0/echarts.min.js"><\\/script>\');}</script>'
+    '<script>if (typeof echarts === "undefined") {'
+    'document.write(\'<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"><\\/script>\');}</script>'
 )
 
 
 def echarts_js():
-    """优先内联 common/vendor 的 ECharts（页面零外链，与六值页一致）。"""
-    if VENDOR_JS.exists():
-        js = VENDOR_JS.read_text(encoding="utf-8")
-        return "<script>" + js.replace("</script", "<\\/script") + "</script>"
-    return CDN_FALLBACK
+    """ECharts 引入：优先同目录公共文件 echarts.min.js，加载失败再回退 CDN。"""
+    return ECHARTS_LOCAL + CDN_FALLBACK
 
 
 def main():

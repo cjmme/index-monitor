@@ -154,14 +154,14 @@ def build():
 
 
 def render(blocks, series, last_date):
-    # 内联 echarts
-    if VENDOR_JS.exists():
-        js = "<script>" + VENDOR_JS.read_text(encoding="utf-8").replace("</script", "<\\/script") + "</script>"
-    else:
-        js = ('<script src="https://cdn.staticfile.org/echarts/5.5.0/echarts.min.js"></script>'
-              '<script>if(typeof echarts==="undefined"){document.write('
-              '\'<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js">'
-              '<\\/script>\');}</script>')
+    # 方案A: 共享公共 echarts.min.js（发布时复制到站点根目录），加载失败才回退 CDN
+    js = ('<script src="echarts.min.js"></script>'
+          '<script>if(typeof echarts==="undefined"){document.write('
+          '\'<script src="https://cdn.staticfile.org/echarts/5.5.0/echarts.min.js">'
+          '<\\/script>\');}</script>'
+          '<script>if(typeof echarts==="undefined"){document.write('
+          '\'<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js">'
+          '<\\/script>\');}</script>')
 
     payload = json.dumps({"blocks": blocks, "series": series}, ensure_ascii=False, separators=(",", ":"))
 

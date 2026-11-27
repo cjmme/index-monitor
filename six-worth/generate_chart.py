@@ -410,21 +410,18 @@ window.addEventListener('resize', function () { chart.resize(); });
 
 VENDOR_JS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                          "common", "vendor", "echarts.min.js")   # 已上移到 common/ (与 trades 模块共用)
+ECHARTS_LOCAL = '<script src="echarts.min.js"></script>'
 CDN_FALLBACK = (
-    '<script src="https://cdn.staticfile.org/echarts/5.5.0/echarts.min.js"></script>'
     '<script>if (typeof echarts === "undefined") {'
-    'document.write(\'<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/'
-    'dist/echarts.min.js"><\\/script>\');}</script>'
+    'document.write(\'<script src="https://cdn.staticfile.org/echarts/5.5.0/echarts.min.js"><\\/script>\');}</script>'
+    '<script>if (typeof echarts === "undefined") {'
+    'document.write(\'<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"><\\/script>\');}</script>'
 )
 
 
 def echarts_js(inline=True):
-    """返回 ECharts 引入代码。默认内联（页面零外链，杜绝 CDN 被劫持/插广告）。"""
-    if inline and os.path.exists(VENDOR_JS):
-        with open(VENDOR_JS, encoding="utf-8") as f:
-            js = f.read()
-        return "<script>" + js.replace("</script", "<\\/script") + "</script>"
-    return CDN_FALLBACK
+    """ECharts 引入：优先同目录公共文件 echarts.min.js，加载失败再回退 CDN。"""
+    return ECHARTS_LOCAL + CDN_FALLBACK
 
 
 def render_html(series_map, stats, out_path, inline=True):
