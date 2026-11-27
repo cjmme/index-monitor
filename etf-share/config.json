@@ -1,6 +1,6 @@
 {
   "_说明": "ETF份额追踪品种配置。6 类宽基 ETF，每类 5 只。code=6位基金代码，market=sh(上交所)/sz(深交所)，name=图中简称。份额历史由 fetch.py 逐日抓取落盘到 data/shares/{code}.csv（每只一个文件，date,shares 两列）。",
-  "history_days": 245,
+  "history_days": 765,
   "groups": [
     {
       "key": "hs300",

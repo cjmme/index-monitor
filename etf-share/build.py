@@ -10,7 +10,9 @@
   - 卡片: 份额(亿份) = 最新份额/1e8；较昨日 = 最新−昨一日；涨跌% = 变化/昨日；
           当日流入(亿元) = 份额变化 × 收盘价 / 1e8
   - 总份额变化曲线: 5 只 ETF 份额(亿份) 按交易日叠加
-  - 明细图(每只): 每日份额变化量(柱状, 红增绿减) + 近10日份额变化(面积)
+  - 明细图(每只): 每周期份额变化量(柱状, 红增绿减) + 近10周期份额变化(面积)
+  - 日/周/月粒度: 周=每周最后交易日份额, 月=每月最后交易日份额(各取一点连成线)
+  - dataZoom: 底部滑块 + 滚轮缩放, 同板块图表联动; 默认显示近 N 周期
 """
 import csv
 import datetime as dt
@@ -87,6 +89,20 @@ def fmt_delta(v):
     return s
 
 
+def resample(pts, gran):
+    """按周/月聚合: 取每个周期最后一个交易日的份额(期末值), 连成线。
+    pts: [[date, 亿份], ...] 已按日期升序。返回同格式。"""
+    if gran == "day" or len(pts) < 2:
+        return pts
+    buckets = {}
+    for d, v in pts:
+        y, m, dd = map(int, d.split("-"))
+        iso = dt.date(y, m, dd).isocalendar()
+        key = f"{iso[0]}-W{iso[1]:02d}" if gran == "week" else f"{y}-{m:02d}"
+        buckets[key] = [d, v]  # 后写覆盖 → 期末最后一个交易日
+    return [buckets[k] for k in sorted(buckets)]
+
+
 def build():
     codes = []
     for g in CONF["groups"]:
@@ -100,12 +116,17 @@ def build():
         raise SystemExit("无份额数据, 请先运行 fetch.py")
     last_date = all_dates[-1]
 
-    # 组装 JS 数据: {code: [[date, 亿份], ...]}
+    # 组装 JS 数据: {code: {gran: [[date, 亿份], ...]}}
+    # 日=每日; 周=每周最后交易日; 月=每月最后交易日(取期末一点连成线)
     series = {}
     for c in codes:
-        pts = [[d, round(SHARES[c][d] / 1e8, 4)]
-               for d in all_dates if d in SHARES.get(c, {})]
-        series[c] = pts
+        daily = [[d, round(SHARES[c][d] / 1e8, 4)]
+                 for d in all_dates if d in SHARES.get(c, {})]
+        series[c] = {
+            "day": daily,
+            "week": resample(daily, "week"),
+            "month": resample(daily, "month"),
+        }
 
     blocks = []
     for g in CONF["groups"]:
@@ -113,7 +134,7 @@ def build():
         cards = []
         for f in funds:
             c = f["code"]
-            pts = series.get(c, [])
+            pts = series.get(c, {}).get("day", [])
             shares_yi = pts[-1][1] if pts else None
             prev_yi = pts[-2][1] if len(pts) >= 2 else None
             delta = (shares_yi - prev_yi) if (shares_yi is not None and prev_yi is not None) else None
@@ -172,16 +193,24 @@ def render(blocks, series, last_date):
         for f in b["funds"]:
             details.append(
                 f'<div class="detail-pair">'
-                f'<div class="detail"><div class="dtitle">每日份额变化量 — {f["name"]}</div>'
+                f'<div class="detail"><div class="dtitle">每<span class="g-unit">日</span>份额变化量 — {f["name"]}</div>'
                 f'<div class="chart" id="dd_{b["key"]}_{f["code"]}"></div></div>'
-                f'<div class="detail"><div class="dtitle">近10日份额变化 — {f["name"]}</div>'
+                f'<div class="detail"><div class="dtitle">近10<span class="g-unit">日</span>份额变化 — {f["name"]}</div>'
                 f'<div class="chart" id="d10_{b["key"]}_{f["code"]}"></div></div>'
                 f'</div>')
+        # 日/周/月 切换按钮(每个板块一组)
+        switcher = (
+            f'<span class="gran" data-gran-for="{b["key"]}">'
+            f'<button class="gbtn active" data-gran="day" data-block="{b["key"]}">日</button>'
+            f'<button class="gbtn" data-gran="week" data-block="{b["key"]}">周</button>'
+            f'<button class="gbtn" data-gran="month" data-block="{b["key"]}">月</button>'
+            f'</span>')
         parts.append(
             f'<section class="block" style="border-top:5px solid {b["color"]}">'
             f'<div class="bhead" style="background:{b["color"]}">'
             f'<span class="bname">{b["name"]}</span>'
-            f'<span class="bmeta">{len(b["funds"])} 只 · {last_date}</span></div>'
+            f'<span class="bmeta">{len(b["funds"])} 只 · {last_date}</span>'
+            f'{switcher}</div>'
             f'<div class="cards">{"".join(cards_html)}</div>'
             f'<div class="panel"><div class="ptitle">总份额变化曲线（全部）</div>'
             f'<div class="chart big" id="total_{b["key"]}"></div></div>'
@@ -203,6 +232,9 @@ h1{{font-size:20px;text-align:center;color:#111;margin-bottom:4px}}
 .bhead{{padding:9px 14px;color:#fff;display:flex;align-items:center;gap:12px}}
 .bname{{font-size:15px;font-weight:bold}}
 .bmeta{{font-size:11px;opacity:.85;background:#fff3;border-radius:10px;padding:2px 9px}}
+.gran{{margin-left:auto;display:inline-flex;background:#0003;border-radius:6px;padding:2px;gap:2px}}
+.gbtn{{background:transparent;color:#fff;border:0;border-radius:4px;padding:3px 11px;font-size:11px;cursor:pointer;font-family:inherit;opacity:.75}}
+.gbtn:hover{{opacity:1}} .gbtn.active{{background:#fff;color:#222;opacity:1;font-weight:bold}}
 .cards{{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;padding:14px}}
 .card{{border:1px solid #e0e0e0;border-radius:7px;padding:10px 11px;background:#fafbfc}}
 .card.red{{border-left:3px solid #d64545}} .card.green{{border-left:3px solid #2e9e5b}}
@@ -213,7 +245,7 @@ h1{{font-size:20px;text-align:center;color:#111;margin-bottom:4px}}
 .up{{color:#d64545}} .down{{color:#2e9e5b}}
 .panel{{margin:0 14px 14px;border:1px solid #eee;border-radius:7px;padding:10px 12px}}
 .ptitle,.dtitle{{font-size:12px;font-weight:bold;color:#333;margin-bottom:6px}}
-.chart{{width:100%;height:230px}} .chart.big{{height:300px}}
+.chart{{width:100%;height:250px}} .chart.big{{height:320px}}
 .detail-pair{{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 14px 14px}}
 .detail{{border:1px solid #eee;border-radius:7px;padding:10px 12px}}
 @media(max-width:900px){{.cards{{grid-template-columns:repeat(2,1fr)}}.detail-pair{{grid-template-columns:1fr}}}}
@@ -229,58 +261,121 @@ var RED='#d64545', GREEN='#2e9e5b';
 var CHARTS=[];
 var _echartsInit=echarts.init;
 echarts.init=function(el,theme,opts){{var c=_echartsInit.call(echarts,el,theme,opts);CHARTS.push(c);return c;}};
-function lineOpt(series, names){{
+var GRAN={{}};  // 每个板块当前粒度 {{key: 'day'|'week'|'month'}}
+var UNIT={{day:'日',week:'周',month:'月'}};
+var ZOOM_N={{day:120,week:52,month:24}};  // 默认显示近 N 周期
+
+function zoomOpt(gran, withSlider){{
+  // 用百分比近似: start = max(0, 1 - N/len)
+  var a=ZOOM_N[gran];
+  var startPct=function(len){{return len>a ? Math.round((1-a/len)*100) : 0}};
+  var arr=[];
+  if(withSlider!==false) arr.push({{type:'slider',bottom:6,height:16,start:0,end:100,
+    startValue:undefined,textStyle:{{fontSize:9}},borderColor:'#ccc'}});
+  arr.push({{type:'inside',start:0,end:100}});
+  return {{arr:arr, startPct:startPct}};
+}}
+
+function lineOpt(series, names, gran){{
+  var z=zoomOpt(gran, true);
+  var dates=series[0]&&series[0].data?series[0].data.map(function(p){{return p[0]}}):[];
+  var sp=z.startPct(dates.length);
+  z.arr.forEach(function(dz){{dz.start=sp; dz.end=100}});
   return {{
+    animation:false,
     tooltip:{{trigger:'axis'}},
     legend:{{type:'scroll',data:names,top:0,textStyle:{{fontSize:10}}}},
-    grid:{{left:45,right:20,top:30,bottom:30}},
-    xAxis:{{type:'category',data:series[0]&&series[0].data?series[0].data.map(function(p){{return p[0]}}):[],axisLabel:{{fontSize:9,rotate:30}}}},
+    grid:{{left:45,right:20,top:30,bottom:58}},
+    xAxis:{{type:'category',data:dates,axisLabel:{{fontSize:9,rotate:30}}}},
     yAxis:{{type:'value',axisLabel:{{fontSize:9,formatter:function(v){{return v>=1000?(v/1000).toFixed(0)+'k':v.toFixed(0)}}}}}},
+    dataZoom:z.arr,
     series:series.map(function(s){{return {{name:s.name,type:'line',data:s.data.map(function(p){{return p[1]}}),showSymbol:false,smooth:true,lineStyle:{{width:1.5}}}}}})
   }};
 }}
-DATA.blocks.forEach(function(b){{
+
+function renderBlock(b, gran){{
+  GRAN[b.key]=gran;
+  // 按钮状态
+  document.querySelectorAll('.gbtn[data-block="'+b.key+'"]').forEach(function(btn){{
+    btn.classList.toggle('active', btn.getAttribute('data-gran')===gran);
+  }});
+  // 标题单位文案
+  var scope=document.querySelector('.block:has(.gbtn[data-block="'+b.key+'"])');
+  if(scope) scope.querySelectorAll('.g-unit').forEach(function(e){{e.textContent=UNIT[gran]}});
+
   // 总份额曲线
   var ss=b.funds.map(function(f){{
-    return {{name:f.name,data:DATA.series[f.code]||[]}};
+    var all=(DATA.series[f.code]||{{}})[gran]||[];
+    return {{name:f.name,data:all}};
   }}).filter(function(s){{return s.data.length}});
   var el=document.getElementById('total_'+b.key);
-  if(el && ss.length) echarts.init(el).setOption(lineOpt(ss,ss.map(function(s){{return s.name}})));
-  // 每只明细: 每日变化(柱) + 近10日(面积)
+  if(el && ss.length){{
+    var c=echarts.getInstanceByDom(el)||echarts.init(el);
+    c.setOption(lineOpt(ss,ss.map(function(s){{return s.name}}),gran), true);
+  }}
+
+  // 每只明细: 周期变化(柱) + 近10周期(面积)
   b.funds.forEach(function(f){{
-    var pts=DATA.series[f.code]||[];
-    if(pts.length<2){{ // 历史不足(如深市新补当日): 显示提示, 不画空图
+    var all=(DATA.series[f.code]||{{}})[gran]||[];
+    if(all.length<2){{ // 历史不足: 显示提示, 不画空图
       ['dd_','d10_'].forEach(function(pre){{
         var x=document.getElementById(pre+b.key+'_'+f.code);
         if(x) x.innerHTML='<div style="color:#999;font-size:11px;text-align:center;padding-top:70px">历史份额累积中（当前仅当日快照）</div>';
       }});
       return;
     }}
-    var dates=pts.map(function(p){{return p[0]}});
-    var vals=pts.map(function(p){{return p[1]}});
+    var dates=all.map(function(p){{return p[0]}});
+    var vals=all.map(function(p){{return p[1]}});
     var deltas=vals.map(function(v,i){{return i?+(v-vals[i-1]).toFixed(2):0}});
+    var z=zoomOpt(gran, true);
+    var sp=z.startPct(dates.length);
+    z.arr.forEach(function(dz){{dz.start=sp; dz.end=100}});
     var dd=document.getElementById('dd_'+b.key+'_'+f.code);
-    if(dd) echarts.init(dd).setOption({{
-      tooltip:{{trigger:'axis'}},grid:{{left:55,right:15,top:15,bottom:30}},
-      xAxis:{{type:'category',data:dates,axisLabel:{{fontSize:8,rotate:30}}}},
-      yAxis:{{type:'value',axisLabel:{{fontSize:9}}}},
-      series:[{{type:'bar',data:deltas.map(function(v){{return {{value:v,itemStyle:{{color:v>=0?RED:GREEN}}}}}})}}]
-    }});
+    if(dd){{
+      var c1=echarts.getInstanceByDom(dd)||echarts.init(dd);
+      c1.setOption({{
+        animation:false, tooltip:{{trigger:'axis'}},grid:{{left:55,right:15,top:15,bottom:58}},
+        xAxis:{{type:'category',data:dates,axisLabel:{{fontSize:8,rotate:30}}}},
+        yAxis:{{type:'value',axisLabel:{{fontSize:9}}}},
+        dataZoom:z.arr,
+        series:[{{type:'bar',data:deltas.map(function(v){{return {{value:v,itemStyle:{{color:v>=0?RED:GREEN}}}}}})}}]
+      }}, true);
+    }}
     var d10=document.getElementById('d10_'+b.key+'_'+f.code);
-    if(d10) echarts.init(d10).setOption({{
-      tooltip:{{trigger:'axis'}},grid:{{left:55,right:15,top:15,bottom:30}},
-      xAxis:{{type:'category',data:dates.slice(-10),axisLabel:{{fontSize:9,rotate:30}}}},
-      yAxis:{{type:'value',scale:true,axisLabel:{{fontSize:9}}}},
-      series:[{{type:'line',data:vals.slice(-10),smooth:true,showSymbol:true,
-        areaStyle:{{color:b.color+'33'}},lineStyle:{{color:b.color,width:2}},itemStyle:{{color:b.color}}}}]
-    }});
+    if(d10){{
+      var c2=echarts.getInstanceByDom(d10)||echarts.init(d10);
+      c2.setOption({{
+        animation:false, tooltip:{{trigger:'axis'}},grid:{{left:55,right:15,top:15,bottom:30}},
+        xAxis:{{type:'category',data:dates.slice(-10),axisLabel:{{fontSize:9,rotate:30}}}},
+        yAxis:{{type:'value',scale:true,axisLabel:{{fontSize:9}}}},
+        series:[{{type:'line',data:vals.slice(-10),smooth:true,showSymbol:true,
+          areaStyle:{{color:b.color+'33'}},lineStyle:{{color:b.color,width:2}},itemStyle:{{color:b.color}}}}]
+      }}, true);
+    }}
+  }});
+}}
+
+// 初次渲染 + 绑定切换按钮
+DATA.blocks.forEach(function(b){{
+  renderBlock(b, 'day');
+  // 同板块图表联动(缩放一个, 其他同步)
+  var ids=['total_'+b.key];
+  b.funds.forEach(function(f){{ ids.push('dd_'+b.key+'_'+f.code) }});
+  var insts=ids.map(function(id){{var e=document.getElementById(id); return e&&echarts.getInstanceByDom(e)}}).filter(Boolean);
+  if(insts.length>1) echarts.connect(insts);
+}});
+document.querySelectorAll('.gbtn').forEach(function(btn){{
+  btn.addEventListener('click', function(){{
+    var key=btn.getAttribute('data-block'), gran=btn.getAttribute('data-gran');
+    var b=DATA.blocks.filter(function(x){{return x.key===key}})[0];
+    if(b) renderBlock(b, gran);
   }});
 }});
+
 // 容器尺寸变化时重绘所有图表（Tab 切换 / 窗口缩放）
 function resizeAll(){{ CHARTS.forEach(function(c){{ try{{c.resize()}}catch(e){{}} }}) }};
 if(window.ResizeObserver){{
   var _ro=new ResizeObserver(function(entries){{
-    // 只在容器从无到有(宽度>0)时触发, 避免 resize 自身引起循环
     var changed=entries.some(function(en){{return en.contentRect.width>0}});
     if(changed) resizeAll();
   }});
