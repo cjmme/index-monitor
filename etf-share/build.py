@@ -224,6 +224,11 @@ h1{{font-size:20px;text-align:center;color:#111;margin-bottom:4px}}
 <script>
 var DATA = {payload};
 var RED='#d64545', GREEN='#2e9e5b';
+// 收集所有 echarts 实例：iframe 隐藏(视口0)时初始化会把 canvas 宽度固化为 100px，
+// 切换 Tab 显示后需 resize 重算。用 ResizeObserver 监听容器，宽度恢复时自动重绘。
+var CHARTS=[];
+var _echartsInit=echarts.init;
+echarts.init=function(el,theme,opts){{var c=_echartsInit.call(echarts,el,theme,opts);CHARTS.push(c);return c;}};
 function lineOpt(series, names){{
   return {{
     tooltip:{{trigger:'axis'}},
@@ -271,6 +276,17 @@ DATA.blocks.forEach(function(b){{
     }});
   }});
 }});
+// 容器尺寸变化时重绘所有图表（Tab 切换 / 窗口缩放）
+function resizeAll(){{ CHARTS.forEach(function(c){{ try{{c.resize()}}catch(e){{}} }}) }};
+if(window.ResizeObserver){{
+  var _ro=new ResizeObserver(function(entries){{
+    // 只在容器从无到有(宽度>0)时触发, 避免 resize 自身引起循环
+    var changed=entries.some(function(en){{return en.contentRect.width>0}});
+    if(changed) resizeAll();
+  }});
+  document.querySelectorAll('.chart').forEach(function(e){{_ro.observe(e)}});
+}}
+window.addEventListener('resize',resizeAll);
 </script></body></html>"""
 
 
