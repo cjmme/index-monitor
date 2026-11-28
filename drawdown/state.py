@@ -75,4 +75,5 @@ def find_drawdown(rows, ep, fp, since, c, full, as_of, src):
             return None
     return {"idx": ep["idx"], "high": high, "high_date": high_date,
             "low": low, "low_date": low_date, "since": since,
-            "as_of": as_of, "src": src, "ok": True}
+            "as_of": as_of, "src": src, "ok": True,
+            "dec": bool(ep.get("dec"))}   # 小点位品种(商品/外汇): 监控行也保留小数

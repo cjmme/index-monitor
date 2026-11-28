@@ -144,6 +144,8 @@ def build():
             cards.append({
                 "code": c, "name": f["name"], "shares": shares_yi,
                 "delta": delta, "pct": pct, "inflow": inflow,
+                "start": pts[0][0] if pts else None,
+                "late": bool(pts and pts[0][0] > all_dates[0]),
             })
         blocks.append({
             "key": g["key"], "name": g["name"], "color": g["color"],
@@ -181,13 +183,15 @@ def render(blocks, series, last_date):
                 inflow_s = f'当日{flow_word} {abs(c["inflow"]):,.2f} 亿元'
             else:
                 inflow_s = "当日流入 —"
+            start_hint = (f'<div class="cstart">数据起于 {c["start"]}（上市较晚）</div>'
+                          if c.get("late") and c.get("start") else '')
             cards_html.append(
                 f'<div class="card {color_cls}">'
                 f'<div class="cname">{c["name"]} · {c["code"]}</div>'
                 f'<div class="cval">{shares_s}<span class="unit"> 亿份</span></div>'
                 f'<div class="cdelta {cls}">{delta_s} 亿份 ({pct_s})</div>'
                 f'<div class="cinflow {cls}">{inflow_s}</div>'
-                f'</div>')
+                f'{start_hint}</div>')
         # 每只 ETF 的明细图容器(用户要求: 不只一只, 5 只都画)
         details = []
         for f in b["funds"]:
@@ -239,6 +243,7 @@ h1{{font-size:20px;text-align:center;color:#111;margin-bottom:4px}}
 .card{{border:1px solid #e0e0e0;border-radius:7px;padding:10px 11px;background:#fafbfc}}
 .card.red{{border-left:3px solid #d64545}} .card.green{{border-left:3px solid #2e9e5b}}
 .cname{{font-size:11px;color:#555;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.cstart{{font-size:10px;color:#b8860b;margin-top:4px;line-height:1.3}}
 .cval{{font-size:19px;font-weight:bold;color:#111;margin:5px 0 2px}}
 .unit{{font-size:11px;color:#888;font-weight:normal}}
 .cdelta,.cinflow{{font-size:11px}}
@@ -278,7 +283,16 @@ function zoomOpt(gran, withSlider){{
 
 function lineOpt(series, names, gran){{
   var z=zoomOpt(gran, true);
-  var dates=series[0]&&series[0].data?series[0].data.map(function(p){{return p[0]}}):[];
+  // 日期并集做统一横轴: 数据起点晚的品种在早期为 null(不连线), 而不是按索引错位左对齐
+  var dset={{}};
+  series.forEach(function(s){{ (s.data||[]).forEach(function(p){{ dset[p[0]]=1 }}) }});
+  var dates=Object.keys(dset).sort();
+  var byDate=series.map(function(s){{
+    var m={{}};
+    (s.data||[]).forEach(function(p){{ m[p[0]]=p[1] }});
+    return {{name:s.name, type:'line', data:dates.map(function(d){{return m[d]===undefined?null:m[d]}}),
+      showSymbol:false, smooth:true, connectNulls:false, lineStyle:{{width:1.5}}}};
+  }});
   var sp=z.startPct(dates.length);
   z.arr.forEach(function(dz){{dz.start=sp; dz.end=100}});
   return {{
@@ -289,7 +303,7 @@ function lineOpt(series, names, gran){{
     xAxis:{{type:'category',data:dates,axisLabel:{{fontSize:9,rotate:30}}}},
     yAxis:{{type:'value',axisLabel:{{fontSize:9,formatter:function(v){{return v>=1000?(v/1000).toFixed(0)+'k':v.toFixed(0)}}}}}},
     dataZoom:z.arr,
-    series:series.map(function(s){{return {{name:s.name,type:'line',data:s.data.map(function(p){{return p[1]}}),showSymbol:false,smooth:true,lineStyle:{{width:1.5}}}}}})
+    series:byDate
   }};
 }}
 

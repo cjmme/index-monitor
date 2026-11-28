@@ -46,42 +46,84 @@ def _get(url, params, timeout):
     return r.json()
 
 
+def _parse_outcomes(m):
+    """解析单个 market 的 outcomes/outcomePrices(JSON字符串) → [{label,prob}, ...]。"""
+    op, oc = m.get("outcomePrices"), m.get("outcomes")
+    if isinstance(op, str):
+        try: op = json.loads(op)
+        except Exception: op = []
+    if isinstance(oc, str):
+        try: oc = json.loads(oc)
+        except Exception: oc = []
+    if not isinstance(op, list): op = []
+    if not isinstance(oc, list): oc = []
+    out = []
+    for i, label in enumerate(oc):
+        try: p = float(op[i]) if i < len(op) else 0.0
+        except (ValueError, TypeError): p = 0.0
+        out.append({"label": str(label), "prob": round(p, 4)})
+    return out
+
+
+def _binary_yes(m):
+    """二元市场取 Yes 的概率; 返回 (label, prob, 是否有效二元)。
+    Gamma 二元 market: outcomes=['Yes','No'], outcomePrices=[p_yes,p_no]。
+    也兼容 ['Yes','No'] 之外的大小写形式。"""
+    outs = _parse_outcomes(m)
+    if len(outs) != 2:
+        return None
+    yes_i = next((i for i, o in enumerate(outs) if o["label"].strip().lower() == "yes"), 0)
+    lbl = outs[yes_i]["label"]
+    # 档位标签优先用 market 的 question 中括号描述 / groupItemTitle, 否则用 Yes
+    desc = (m.get("groupItemTitle") or "").strip()
+    return desc or lbl, outs[yes_i]["prob"]
+
+
 def parse_events(raw_events):
-    """把 Gamma 的 event 数组压成市场列表（每个 event 的 markets 逐个拆出）。"""
+    """把 Gamma 的 event 数组压成一个个 event 记录, 分类用 event.title。
+
+    FOMC 会议这类 event 下常拆成多个二元 market(25bp/50bp/不变... 各一个 Yes/No),
+    这里把同一 event 下的二元 market 合并成一条: 每个二元 market 的 Yes 概率
+    作为该 event 的一个 outcome(档位)。非二元/单 market 的 event 沿用其 outcomes。
+    """
     out = []
     for ev in raw_events or []:
-        title = ev.get("title") or ""
-        for m in ev.get("markets") or []:
-            op, oc = m.get("outcomePrices"), m.get("outcomes")
-            if isinstance(op, str):
-                try: op = json.loads(op)
-                except Exception: op = []
-            if isinstance(oc, str):
-                try: oc = json.loads(oc)
-                except Exception: oc = []
-            if not isinstance(op, list): op = []
-            if not isinstance(oc, list): oc = []
+        title = (ev.get("title") or "").strip()
+        markets = ev.get("markets") or []
+        if not title or not markets:
+            continue
+        slug = ev.get("slug") or ""
+        end = (ev.get("endDate") or "")[:10]
+        vol = v24 = 0.0
+        for m in markets:
+            try: vol += float(m.get("volume") or 0)
+            except (ValueError, TypeError): pass
+            try: v24 += float(m.get("volume24hr") or (m.get("volumeNum") or 0))
+            except (ValueError, TypeError): pass
+
+        # 收集该 event 下所有二元 market 的 Yes 档位
+        bins = [_binary_yes(m) for m in markets]
+        bins = [b for b in bins if b]
+        if len(bins) >= 2:
+            # 会议决议: 多档二元合并
+            outcomes = [{"label": lbl, "prob": prob, "chg": 0.0} for lbl, prob in bins]
+        else:
+            # 单一 market 或多选项 market: 取第一个有 outcomes 的
             outcomes = []
-            for i, label in enumerate(oc):
-                try: p = float(op[i]) if i < len(op) else 0.0
-                except (ValueError, TypeError): p = 0.0
-                if p > 0:
-                    outcomes.append({"label": str(label), "prob": round(p, 4), "chg": 0.0})
-            try: vol = float(m.get("volume") or 0)
-            except (ValueError, TypeError): vol = 0.0
-            try: v24 = float(m.get("volume24hr") or (m.get("volumeNum") or 0))
-            except (ValueError, TypeError): v24 = 0.0
-            q = (m.get("question") or title or "").strip()
-            if not q or not outcomes:
-                continue
-            slug = ev.get("slug") or m.get("slug") or ""
-            end = (m.get("endDate") or ev.get("endDate") or "")[:10]
-            out.append({
-                "q": q, "slug": slug, "end": end,
-                "outcomes": outcomes, "vol": round(vol), "v24": round(v24),
-                "url": f"https://polymarket.com/event/{slug}" if slug else "https://polymarket.com/",
-                "src": "gamma",
-            })
+            for m in markets:
+                parsed = _parse_outcomes(m)
+                parsed = [o for o in parsed if o["prob"] > 0]
+                if parsed:
+                    outcomes = [{"label": o["label"], "prob": o["prob"], "chg": 0.0} for o in parsed]
+                    break
+        if not outcomes:
+            continue
+        out.append({
+            "q": title, "slug": slug, "end": end,
+            "outcomes": outcomes, "vol": round(vol), "v24": round(v24),
+            "url": f"https://polymarket.com/event/{slug}" if slug else "https://polymarket.com/",
+            "src": "gamma",
+        })
     return out
 
 

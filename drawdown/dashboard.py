@@ -8,7 +8,6 @@
 - 抓取失败时沿用 state.json 里最近一次有效收盘并标注日期"""
 import datetime as dt
 import json
-from html import escape
 from pathlib import Path
 
 BASE = Path(__file__).parent
@@ -141,7 +140,9 @@ def build_dashboard_html(rows, thresholds, new_low, today):
             row_cls, tag = ' class="newlow"', ' <span class="tag">新低</span>'
         band = _mon_band(low, peak)
         # dec=True(商品/外汇等小点位品种): 保留原始小数; 其余品种四舍五入取整
-        dec = bool(ep.get("dec"))
+        # 历史行 dec 来自 episodes.json; 动态监控行来自 state.json 的 monitor 记录(scan_once 写入)
+        mon_rec = state.get("monitor", {}).get(ep["code"], {})
+        dec = bool(ep.get("dec") or mon_rec.get("dec"))
 
         def _pt(v, comma=False):
             """点位格式化: dec 品种保留原小数(整数值原样), 其他品种四舍五入取整。"""
@@ -157,10 +158,8 @@ def build_dashboard_html(rows, thresholds, new_low, today):
         if is_mon:
             row_cls = (f' class="mon b{band}"' if not row_cls
                        else f' class="mon b{band} newlow"')
-            # ID 放 data-* 而非拼进 onclick，避免名称里的引号/特殊字符破坏脚本
-            eid = escape(k, quote=True)
-            tag += (f' <span class="mtag archbtn" title="点击复制周期ID，再到 Actions 归档：{eid}"'
-                    f' data-id="{eid}" onclick="arch(this)">'
+            tag += (f' <span class="mtag archbtn" title="点击复制周期ID，再到 Actions 归档：{k}"'
+                    f' onclick="arch(this,\'{k}\')">'
                     f'<b class="m1">监控</b><b class="m2">归档</b></span>')
             if band:
                 tag += f' <span class="btag b{band}">跌破{band}%</span>'
@@ -222,36 +221,10 @@ th{{color:#7d8590;border-bottom:1px solid #30363d}} td.name{{text-align:left;col
   <span id="tip">鼠标移到监控行的“监控”标签上会变成“归档”，点击即复制周期 ID，再到 Actions → Run workflow 粘贴到 archive 输入框执行</span>
 </div>
 <script>
-function arch(btn){{
-  var id = btn.getAttribute('data-id');
-  var tip = document.getElementById('tip');
-  function report(ok){{
-    tip.textContent = ok
-      ? '已复制：' + id + '（去 Actions → daily → Run workflow → archive 粘贴运行）'
-      : '自动复制失败，请手动复制周期 ID：' + id;
-  }}
-  function legacyCopy(){{
-    try{{
-      var ta = document.createElement('textarea');
-      ta.value = id;
-      ta.setAttribute('readonly', '');
-      ta.style.position = 'fixed';
-      ta.style.top = '-1000px';
-      document.body.appendChild(ta);
-      ta.select();
-      var ok = document.execCommand('copy');
-      document.body.removeChild(ta);
-      return ok;
-    }}catch(e){{ return false; }}
-  }}
-  if (navigator.clipboard && navigator.clipboard.writeText) {{
-    navigator.clipboard.writeText(id).then(
-      function(){{ report(true); }},
-      function(){{ report(legacyCopy()); }}
-    );
-  }} else {{
-    report(legacyCopy());
-  }}
+function arch(btn, id){{
+  navigator.clipboard.writeText(id).then(function(){{
+    document.getElementById('tip').textContent = '已复制：' + id + '（去 Actions → daily → Run workflow → archive 粘贴运行）';
+  }});
 }}
 function openActions(){{
   window.open('https://github.com/cjmme/index-monitor/actions/workflows/daily.yml','_blank');

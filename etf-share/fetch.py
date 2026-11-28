@@ -172,6 +172,37 @@ def fetch_szse_snapshot(retries=2):
     return {}, None
 
 
+def fetch_szse_history(code, retries=2):
+    """深交所基金规模历史(官方): CATALOGID=fund_jjgm, txtDm=6位代码。
+    返回 {date: 份额(份)}。接口只保留最近约 11 个交易日(实测), 单位万份 → ×10000。
+    失败返回 {}。这是深市 ETF 每日份额的唯一免费官方源。"""
+    params = {"SHOWTYPE": "JSON", "CATALOGID": "fund_jjgm", "TABKEY": "tab1",
+              "loading": "first", "txtDm": code, "random": "0.5"}
+    h = {**UA, "Referer": "https://fund.szse.cn/marketdata/fundslist/index.html"}
+    for attempt in range(retries):
+        try:
+            r = requests.get(SZSE_URL, params=params, headers=h, timeout=25)
+            blocks = r.json()
+            rows = []
+            for blk in blocks:
+                rows.extend(blk.get("data") or [])
+            out = {}
+            for row in rows:
+                d = (row.get("size_date") or "")[:10]
+                raw = row.get("current_size")
+                if not d or raw in (None, ""):
+                    continue
+                try:
+                    out[d] = int(round(float(str(raw).replace(",", "")) * 10000))  # 万份→份
+                except (ValueError, TypeError):
+                    continue
+            return out
+        except Exception:
+            if attempt + 1 < retries:
+                time.sleep(1.5)
+    return {}
+
+
 def fetch_tencent_shares(codes, retries=2):
     """腾讯行情字段[72]=基金份额(份), 作为深市当日快照兜底。返回 {code: 份额(份)}。"""
     if not codes:
@@ -239,31 +270,43 @@ def main():
     for c in shares:
         shares[c] = {d: v for d, v in shares[c].items() if d in keep}
 
-    # 深市快照: 优先深交所官方接口; 失败则用腾讯行情字段[72]兜底当日份额
+    # 深市: 优先深交所 fund_jjgm 每日历史(逐日累积, 与沪市同模式);
+    # 失败再退到深交所当前快照; 最后才用腾讯字段[72]当日兜底。
     if sz_codes:
-        snap, sdate = fetch_szse_snapshot()
-        # 用最近交易日(上交所最后日期)作 key, 与沪市对齐; 无则用今天
         sse_dates = sorted({d for c in sh_codes for d in shares.get(c, {})})
         key_today = sse_dates[-1] if sse_dates else dt.date.today().isoformat()
-        if snap and sdate:
-            key = sdate if re.match(r"\d{4}-\d{2}-\d{2}", sdate) else key_today
-            for c, v in snap.items():
-                if c in sz_codes:
-                    shares[c][key] = int(round(v))
-            print(f"深市快照(深交所): {len([c for c in snap if c in sz_codes])} 只 @ {key}")
+        hist_ok = 0
+        for c in sz_codes:
+            hist = fetch_szse_history(c)
+            if hist:
+                # 只保留最近 HISTORY_DAYS 天, 增量 merge 进已落盘(旧数据不动)
+                keep = set(recent_trade_dates(HISTORY_DAYS))
+                for d, v in hist.items():
+                    if d in keep:
+                        shares[c][d] = v
+                hist_ok += 1
+        if hist_ok:
+            print(f"深市历史(深交所fund_jjgm): {hist_ok}/{len(sz_codes)} 只, "
+                  f"逐日累积中(接口仅存最近约11个交易日)")
         else:
-            tx = fetch_tencent_shares(sz_codes)
-            if tx:
-                for c, v in tx.items():
-                    # 腾讯只提供当日单点快照: 清掉旧的腾讯快照点, 只留最新一个,
-                    # 避免跨天累积出无意义的单点历史(真正历史由深交所接口补)。
-                    old = {d for d in shares.get(c, {}) if len(shares[c]) == 1}
-                    for d in old:
-                        shares[c].pop(d, None)
-                    shares[c][key_today] = int(round(v))
-                print(f"深市快照(腾讯兜底): {len(tx)} 只 @ {key_today}")
+            snap, sdate = fetch_szse_snapshot()
+            if snap:
+                key = sdate if (sdate and re.match(r"\d{4}-\d{2}-\d{2}", sdate)) else key_today
+                for c, v in snap.items():
+                    if c in sz_codes:
+                        shares[c][key] = int(round(v))
+                print(f"深市快照(深交所): {len([c for c in snap if c in sz_codes])} 只 @ {key}")
             else:
-                print("深市快照抓取失败, 沿用已落盘历史")
+                tx = fetch_tencent_shares(sz_codes)
+                if tx:
+                    for c, v in tx.items():
+                        old = {d for d in shares.get(c, {}) if len(shares[c]) == 1}
+                        for d in old:
+                            shares[c].pop(d, None)
+                        shares[c][key_today] = int(round(v))
+                    print(f"深市快照(腾讯兜底): {len(tx)} 只 @ {key_today}")
+                else:
+                    print("深市快照抓取失败, 沿用已落盘历史")
 
     save_shares(shares)
     n_dates = len(keep & {d for c in shares for d in shares[c]})

@@ -70,14 +70,18 @@ def save_rally_state(rally_state):
     RALLY_STATE_FILE.write_text(json.dumps(rally_state, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
-def _migrate_cache(cache, today):
-    """兼容旧口径缓存(缺 as_of): 统一字段并标为本次未取到数据。"""
-    for rec in cache.values():
+def _migrate_cache(cache, today, dec_codes=None):
+    """兼容旧口径缓存(缺 as_of): 统一字段并标为本次未取到数据。
+    dec_codes: 小点位品种代码集合, 给旧记录补 dec 字段(历史行有 dec 但监控缓存没有)。"""
+    dec_codes = dec_codes or set()
+    for code, rec in cache.items():
         if "as_of" not in rec:
             d = rec.pop("last_checked", None)
             rec.pop("today_low", None)
             rec["as_of"] = min(d if _is_date(d) else today, today)
             rec["ok"] = False
+        if code in dec_codes and "dec" not in rec:
+            rec["dec"] = True
 
 
 def scan_once(episodes, dd_state, rally_state, starts, fps, today,
@@ -99,7 +103,9 @@ def scan_once(episodes, dd_state, rally_state, starts, fps, today,
     deadline = time.time() + deadline_sec
     dd_cache = dd_state.setdefault("monitor", {})
     rl_cache = rally_state.setdefault("monitor", {})
-    _migrate_cache(dd_cache, today)
+    # 小点位品种(episodes.json 里带 dec) → 监控缓存补 dec, 供 dashboard 监控行保留小数
+    dec_codes = {ep["code"] for ep in episodes if ep.get("dec")}
+    _migrate_cache(dd_cache, today, dec_codes)
     _migrate_cache(rl_cache, today)
 
     mon, rmon = {}, {}
