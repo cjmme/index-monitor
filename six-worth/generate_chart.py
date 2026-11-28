@@ -12,16 +12,20 @@ A 股「值得」指数（全收益视角）—— 可交互网页生成器（�
 3. 零第三方依赖：只用 Python 标准库（urllib + json + math），
    不需要 akshare / pandas / numpy / plotly，代码包只有几十 KB，
    腾讯云 SCF 上传秒过、冷启动毫秒级。
-4. 图表用 ECharts（国内 CDN 优先，jsDelivr 兜底），手机端可缩放、点图例显隐。
+4. 图表用 ECharts（本地公共文件优先，CDN 兜底），手机端可缩放、点图例显隐。
+5. 数据落盘到 data/{code}.csv：首次全量迁移后，每日只增量抓最近约 12 天合并，
+   避免每天全量拉 4007 条导致的超时；抓取失败时用 CSV 历史兜底，品种不消失。
 
 用法
 ------------------------------------------------------------------
-    python3 generate_chart.py               # 真实数据，输出 index.html
-    python3 generate_chart.py --demo        # 演示数据（无网络调试用）
+    python3 generate_chart.py               # 真实数据（读 CSV + 增量），输出 index.html
+    python3 generate_chart.py --demo        # 演示数据（无网络调试用，不读写 CSV）
     python3 generate_chart.py --out a.html  # 指定输出
+    python3 generate_chart.py --rebuild     # 全量重抓并覆盖 CSV（迁移/修复用）
 """
 
 import argparse
+import csv
 import json
 import math
 import os
@@ -70,6 +74,55 @@ START_DATE = "20100531"          # 起点 2010-05-31，归一化 = 1.0
 FIT_TARGET = "中证红利"          # 画长期趋势拟合线的指数
 HTTP_TIMEOUT = 30
 
+# 数据落盘：每个指数一个 CSV（date,close 原始点位），首次全量迁移后每日只增量抓最近几天。
+DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+INCREMENT_DAYS = 12              # 每日增量回溯的自然日（覆盖周末/节假日，宁多抓几天去重）
+
+
+# ---------------------------------------------------------------------------
+# 数据落盘（CSV）
+# ---------------------------------------------------------------------------
+def csv_path(code):
+    return os.path.join(DATA_DIR, f"{code}.csv")
+
+
+def load_csv(code):
+    """读取已落盘的历史 [(date, close), ...]，按日期升序；文件不存在返回 []。"""
+    path = csv_path(code)
+    if not os.path.exists(path):
+        return []
+    out = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            reader = csv.reader(f)
+            next(reader, None)                      # 跳过表头 date,close
+            for row in reader:
+                if len(row) < 2:
+                    continue
+                try:
+                    d = datetime.strptime(row[0], "%Y-%m-%d").date()
+                    out.append((d, float(row[1])))
+                except ValueError:
+                    continue
+    except Exception as e:      # noqa: BLE001
+        print(f"[WARN] 读取 CSV 失败 {code}: {type(e).__name__}: {str(e)[:80]}")
+        return []
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def save_csv(code, rows):
+    """原子写 CSV：rows 为 [(date, close), ...]，整份重写（增量 merge 后）。"""
+    os.makedirs(DATA_DIR, exist_ok=True)
+    path = csv_path(code)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["date", "close"])
+        for d, v in rows:
+            w.writerow([d.isoformat(), round(v, 4)])
+    os.replace(tmp, path)
+
 
 # ---------------------------------------------------------------------------
 # 数据获取
@@ -114,12 +167,12 @@ def fetch_csindex(code, start_date=START_DATE, end_date=None, retries=3):
     raise RuntimeError(f"{code} 重试 {retries} 次仍失败：{last_err}")
 
 
-def fetch_cnindex(code, retries=3):
+def fetch_cnindex(code, start_date=START_DATE, retries=3):
     """从国证指数网（深证信息）拉指数收盘序列，支持全收益指数（如 399606 创业板R）。"""
-    start = datetime.strptime(START_DATE, "%Y%m%d").date()
+    start = datetime.strptime(start_date, "%Y%m%d").date()
     params = urllib.parse.urlencode({
         "indexCode": code,
-        "startDate": f"{START_DATE[:4]}-{START_DATE[4:6]}-{START_DATE[6:]}",
+        "startDate": f"{start_date[:4]}-{start_date[4:6]}-{start_date[6:]}",
         "endDate": datetime.now().strftime("%Y-%m-%d"),
         "frequency": "day",
     })
@@ -154,7 +207,7 @@ def fetch_cnindex(code, retries=3):
     raise RuntimeError(f"{code} 重试 {retries} 次仍失败：{last_err}")
 
 
-def fetch_eastmoney(secid, retries=3):
+def fetch_eastmoney(secid, start_date=START_DATE, retries=3):
     """从东方财富拉历史 K 线（收盘价）。secid 形如 '0.399606'（0=深市 1=沪市）。
 
     注意：东方财富对海外 IP 直接返回 403，此源仅在国内（腾讯云 SCF / 本地）可用。
@@ -177,7 +230,7 @@ def fetch_eastmoney(secid, retries=3):
             klines = data.get("klines") or []
             if not klines:
                 raise RuntimeError("接口返回空数据（该 secid 可能无效）")
-            start = datetime.strptime(START_DATE, "%Y%m%d").date()
+            start = datetime.strptime(start_date, "%Y%m%d").date()
             out = []
             for line in klines:
                 # 日期,开盘,收盘,最高,最低,成交量,成交额,...
@@ -211,18 +264,18 @@ def fetch_demo(conf, seed):
     return out
 
 
-def fetch_with_fallback(conf):
+def fetch_with_fallback(conf, start_date=START_DATE):
     """按 conf['sources'] 顺序依次尝试各数据源，第一个成功的即用。"""
     sources = conf.get("sources") or [conf.get("source", "csindex")]
     last_err = None
     for src in sources:
         try:
             if src == "csindex":
-                return fetch_csindex(conf["code"])
+                return fetch_csindex(conf["code"], start_date=start_date)
             if src == "cni":
-                return fetch_cnindex(conf["code"])
+                return fetch_cnindex(conf["code"], start_date=start_date)
             if src == "em":
-                return fetch_eastmoney(conf.get("em_code") or conf["code"])
+                return fetch_eastmoney(conf.get("em_code") or conf["code"], start_date=start_date)
             raise RuntimeError(f"未知数据源 {src}")
         except Exception as e:      # noqa: BLE001
             last_err = e
@@ -230,30 +283,68 @@ def fetch_with_fallback(conf):
     raise RuntimeError(f"{conf['name']} 所有数据源均失败：{last_err}")
 
 
-MISSING = []      # 本次拉取失败的指数名（供调用方判断是否要告警）
+MISSING = []      # 本次拉取失败且无历史可兜底的指数名（供调用方判断是否要告警）
+STALE = []        # 本次增量失败、沿用 CSV 历史的指数名 [{"name":..., "as_of":...}]
 
 
-def load_all(use_demo=False):
-    """返回 {指数名: [(date, 净值), ...]}，已归一化到起点 = 1.0。"""
-    global MISSING
-    MISSING = []
+def _merge_rows(hist, fresh):
+    """合并历史与增量：按日期去重，新抓覆盖同日旧值，日期升序。"""
+    by_date = {d: v for d, v in hist}
+    for d, v in fresh:
+        by_date[d] = v
+    return sorted(by_date.items())
+
+
+def load_all(use_demo=False, rebuild=False):
+    """返回 {指数名: [(date, 净值), ...]}，已归一化到起点 = 1.0。
+
+    正常模式：每个指数先从 CSV 读历史，再只增量抓最近 INCREMENT_DAYS 天合并；
+    抓取失败则从 CSV 历史兜底并记入 STALE（品种不消失）；CSV 也为空才记入 MISSING。
+    rebuild 模式：忽略 CSV，从 START_DATE 全量重抓并覆盖 CSV（迁移/修复用）。
+    demo 模式：用演示数据，不读写 CSV。
+    """
+    global MISSING, STALE
+    MISSING, STALE = [], []
     series_map = {}
     for i, conf in enumerate(INDICES):
+        name, code = conf["name"], conf["code"]
         try:
             if use_demo:
                 raw = fetch_demo(conf, seed=42 + i)
             else:
-                raw = fetch_with_fallback(conf)
+                hist = load_csv(code)
+                # 增量起点：历史最后一天往前回溯 INCREMENT_DAYS 天（含周末缓冲）
+                if rebuild or not hist:
+                    inc_start = START_DATE
+                else:
+                    inc_start = (hist[-1][0] - timedelta(days=INCREMENT_DAYS)).strftime("%Y%m%d")
+                try:
+                    fresh = fetch_with_fallback(conf, start_date=inc_start)
+                    raw = _merge_rows(hist, fresh)
+                    save_csv(code, raw)
+                    added = sum(1 for d, _ in fresh if d > (hist[-1][0] if hist else date.min))
+                    mode = "全量" if (rebuild or not hist) else "增量"
+                    print(f"[OK] {name}({code}): {mode} +{added} 日, 历史共 {len(raw)} 日, 最新 {raw[-1][0]}")
+                except Exception as fe:      # noqa: BLE001
+                    # 增量抓取失败：用 CSV 历史兜底，品种不消失
+                    if hist:
+                        STALE.append({"name": name, "as_of": str(hist[-1][0])})
+                        raw = hist
+                        print(f"[STALE] {name} 增量失败，沿用 CSV 历史至 {hist[-1][0]}："
+                              f"{type(fe).__name__}: {str(fe)[:80]}")
+                    else:
+                        raise   # 无历史可兜底，交外层记 MISSING
             base = raw[0][1]
             if base <= 0:
                 raise ValueError("起点收盘价异常")
             nav = [(d, v / base) for d, v in raw]
-            series_map[conf["name"]] = nav
-            print(f"[OK] {conf['name']}({conf['code']}): {nav[0][0]} ~ {nav[-1][0]}, "
-                  f"共 {len(nav)} 个交易日, 总收益 {nav[-1][1] - 1:+.1%}")
+            series_map[name] = nav
+            if use_demo:
+                print(f"[OK] {name}({code}): {nav[0][0]} ~ {nav[-1][0]}, "
+                      f"共 {len(nav)} 个交易日, 总收益 {nav[-1][1] - 1:+.1%}")
         except Exception as e:      # noqa: BLE001
-            MISSING.append(conf["name"])
-            print(f"[WARN] {conf['name']} 拉取失败，已跳过：{type(e).__name__}: {str(e)[:100]}")
+            MISSING.append(name)
+            print(f"[WARN] {name} 拉取失败且无历史，已跳过：{type(e).__name__}: {str(e)[:100]}")
     if not series_map:
         # 必须抛异常，不能 sys.exit：SystemExit 不是 Exception 子类，
         # 编排脚本的 except 抓不到会导致失败通知被跳过（静默失败）。
@@ -494,6 +585,12 @@ def render_html(series_map, stats, out_path, inline=True):
             f"<td class='num {cls}'>{r['annual']:+.2%}</td></tr>"
         )
 
+    # 沿用快照的指数：在副标题标出，避免误以为是当天数据
+    stale_note = ""
+    if STALE:
+        parts = [f"{x['name']}（截至 {x['as_of']}）" for x in STALE]
+        stale_note = ' · <span style="color:#d24b4b">快照：' + "、".join(parts) + "</span>"
+
     title = f"A 股 {len(stats)} 个「值得」指数（全收益视角）"
     html = (HTML_TEMPLATE
             .replace("__ECHARTS_JS__", echarts_js(inline=inline))
@@ -504,7 +601,7 @@ def render_html(series_map, stats, out_path, inline=True):
             .replace("__ROWS__", rows_html)
             .replace("__GEN_TIME__", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
             .replace("__START_LABEL__", stats[0]["start"] if stats else START_DATE)
-            .replace("__END_LABEL__", stats[0]["end"] if stats else ""))
+            .replace("__END_LABEL__", (stats[0]["end"] if stats else "") + stale_note))
 
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(html)
@@ -513,14 +610,16 @@ def render_html(series_map, stats, out_path, inline=True):
 
 
 # ---------------------------------------------------------------------------
-def run(use_demo=False, out_path="index.html", inline=True):
+def run(use_demo=False, out_path="index.html", inline=True, rebuild=False):
     """生成图表并返回收益统计（供 run_daily.py / SCF 入口调用）。
 
     inline=True（默认）把 ECharts 内联进 HTML，页面零外部依赖；
     inline=False 则用 CDN，文件更小但需要联网加载。
+    rebuild=True 全量重抓覆盖 CSV（迁移/修复用）。
     """
-    print(f"== 模式：{'演示' if use_demo else '真实(中证官网全收益)'} ==")
-    series_map = load_all(use_demo=use_demo)
+    mode = "演示" if use_demo else ("真实-全量重建" if rebuild else "真实-CSV增量")
+    print(f"== 模式：{mode} ==")
+    series_map = load_all(use_demo=use_demo, rebuild=rebuild)
     stats = compute_stats(series_map)
     render_html(series_map, stats, out_path, inline=inline)
     return stats
@@ -531,8 +630,9 @@ def main():
     ap.add_argument("--demo", action="store_true", help="使用演示数据（无网络调试用）")
     ap.add_argument("--out", default="index.html", help="输出 HTML 路径")
     ap.add_argument("--cdn", action="store_true", help="用 CDN 加载 ECharts（默认内联，零外链）")
+    ap.add_argument("--rebuild", action="store_true", help="全量重抓并覆盖 CSV（迁移/修复用）")
     args = ap.parse_args()
-    run(use_demo=args.demo, out_path=args.out, inline=not args.cdn)
+    run(use_demo=args.demo, out_path=args.out, inline=not args.cdn, rebuild=args.rebuild)
 
 
 if __name__ == "__main__":

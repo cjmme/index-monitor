@@ -106,7 +106,7 @@ jobs:
           set -e
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          # 只提交实际存在的数据目录（六值模块暂无 data/ 时跳过，避免 pathspec 报错）
+          # 只提交实际存在的数据目录（缺失目录跳过，避免 pathspec 报错）
           for d in six-worth/data drawdown/data trades/data etf-share/data fed/data; do
             [ -d "$d" ] && git add "$d"
           done
