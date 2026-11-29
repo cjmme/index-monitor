@@ -92,6 +92,7 @@ jobs:
       - name: STEP2C 生成ETF份额追踪页
         run: |
           python3 etf-share/fetch.py
+          python3 etf-share/fetch_index.py
           python3 etf-share/build.py
 
       # ---- STEP2D: Polymarket 美联储利率概率（海外 runner 抓 Gamma API，失败保留上次快照）----

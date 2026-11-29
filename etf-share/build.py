@@ -25,6 +25,8 @@ BASE = Path(__file__).parent
 ROOT = BASE.parent
 CONF = json.loads((BASE / "config.json").read_text(encoding="utf-8"))
 DATA_DIR = BASE / "data" / "shares"
+QUARTER_DIR = BASE / "data" / "quarterly"
+INDEX_DIR = BASE / "data" / "index"
 
 
 def load_shares():
@@ -45,6 +47,46 @@ def load_shares():
 
 
 SHARES = load_shares()
+
+
+def load_quarter():
+    """读 data/quarterly/*.csv → {code: {date: 份额(份)}}（季度末总份额）。"""
+    out = {}
+    if not QUARTER_DIR.exists():
+        return out
+    for p in sorted(QUARTER_DIR.glob("*.csv")):
+        m = {}
+        with p.open(newline="", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                try:
+                    m[row["date"]] = float(row["shares"])
+                except (ValueError, TypeError, KeyError):
+                    continue
+        out[p.stem] = m
+    return out
+
+
+QUARTER = load_quarter()
+
+
+def load_index():
+    """读 data/index/{key}.csv → {key: {date: 指数收盘点位}}（价格指数）。"""
+    out = {}
+    if not INDEX_DIR.exists():
+        return out
+    for p in sorted(INDEX_DIR.glob("*.csv")):
+        m = {}
+        with p.open(newline="", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                try:
+                    m[row["date"]] = float(row["close"])
+                except (ValueError, TypeError, KeyError):
+                    continue
+        out[p.stem] = m
+    return out
+
+
+INDEX = load_index()
 VENDOR_JS = ROOT / "common" / "vendor" / "echarts.min.js"
 
 
@@ -90,15 +132,20 @@ def fmt_delta(v):
 
 
 def resample(pts, gran):
-    """按周/月聚合: 取每个周期最后一个交易日的份额(期末值), 连成线。
+    """按周/月/季聚合: 取每个周期最后一个交易日的份额(期末值), 连成线。
     pts: [[date, 亿份], ...] 已按日期升序。返回同格式。"""
     if gran == "day" or len(pts) < 2:
         return pts
     buckets = {}
     for d, v in pts:
         y, m, dd = map(int, d.split("-"))
-        iso = dt.date(y, m, dd).isocalendar()
-        key = f"{iso[0]}-W{iso[1]:02d}" if gran == "week" else f"{y}-{m:02d}"
+        if gran == "week":
+            iso = dt.date(y, m, dd).isocalendar()
+            key = f"{iso[0]}-W{iso[1]:02d}"
+        elif gran == "month":
+            key = f"{y}-{m:02d}"
+        else:  # quarter
+            key = f"{y}-Q{(m-1)//3+1}"
         buckets[key] = [d, v]  # 后写覆盖 → 期末最后一个交易日
     return [buckets[k] for k in sorted(buckets)]
 
@@ -122,11 +169,42 @@ def build():
     for c in codes:
         daily = [[d, round(SHARES[c][d] / 1e8, 4)]
                  for d in all_dates if d in SHARES.get(c, {})]
+        # 季度: 有季度CSV(创业板5只)直接用; 其余从日线resample出季末点
+        if c in QUARTER:
+            quarter = [[d, round(v / 1e8, 4)] for d, v in sorted(QUARTER[c].items())]
+        else:
+            quarter = resample(daily, "quarter")
         series[c] = {
             "day": daily,
             "week": resample(daily, "week"),
             "month": resample(daily, "month"),
+            "quarter": quarter,
         }
+
+    # 基准指数归一化序列: {指数code: {name, 各粒度序列}}。
+    # 每个板块可配多条指数(多品种), 每条独立开关; 同一指数被多板块共用时只算一次。
+    # 基准 = 全体份额序列的最早日期, 归一到 1.0; 只取该日期之后的指数点。
+    # 指数按粒度 resample, 与份额线在同一横轴上逐点对齐。
+    index_series = {}
+    index_meta = {}
+    global_start = all_dates[0] if all_dates else None
+    for g in CONF["groups"]:
+        for spec in g.get("indices", []):
+            code = spec.get("code")
+            if not code or code in index_series or not INDEX.get(code):
+                continue
+            pts = [[d, v] for d, v in sorted(INDEX[code].items()) if d >= global_start]
+            if len(pts) < 2:
+                continue
+            base = pts[0][1]
+            norm = [[d, round(v / base, 4)] for d, v in pts]
+            index_series[code] = {
+                "day": norm,
+                "week": resample(norm, "week"),
+                "month": resample(norm, "month"),
+                "quarter": resample(norm, "quarter"),
+            }
+            index_meta[code] = {"name": spec.get("name", code), "code": code}
 
     blocks = []
     for g in CONF["groups"]:
@@ -147,15 +225,18 @@ def build():
                 "start": pts[0][0] if pts else None,
                 "late": bool(pts and pts[0][0] > all_dates[0]),
             })
+        idx_list = [{"code": sp["code"], "name": sp.get("name", sp["code"])}
+                    for sp in g.get("indices", []) if sp.get("code") in index_series]
         blocks.append({
             "key": g["key"], "name": g["name"], "color": g["color"],
             "cards": cards, "funds": funds,
+            "index_list": idx_list,
         })
 
-    return render(blocks, series, last_date)
+    return render(blocks, series, last_date, index_series, index_meta)
 
 
-def render(blocks, series, last_date):
+def render(blocks, series, last_date, index_series=None, index_meta=None):
     # 方案A: 共享公共 echarts.min.js（发布时复制到站点根目录），加载失败才回退 CDN
     js = ('<script src="echarts.min.js"></script>'
           '<script>if(typeof echarts==="undefined"){document.write('
@@ -165,7 +246,11 @@ def render(blocks, series, last_date):
           '\'<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js">'
           '<\\/script>\');}</script>')
 
-    payload = json.dumps({"blocks": blocks, "series": series}, ensure_ascii=False, separators=(",", ":"))
+    payload = json.dumps({"blocks": blocks, "series": series,
+                          "qcodes": sorted(QUARTER),
+                          "index_series": index_series or {},
+                          "index_meta": index_meta or {}},
+                         ensure_ascii=False, separators=(",", ":"))
 
     # 生成板块 HTML + 图表容器
     parts = []
@@ -208,13 +293,26 @@ def render(blocks, series, last_date):
             f'<button class="gbtn active" data-gran="day" data-block="{b["key"]}">日</button>'
             f'<button class="gbtn" data-gran="week" data-block="{b["key"]}">周</button>'
             f'<button class="gbtn" data-gran="month" data-block="{b["key"]}">月</button>'
+            f'<button class="gbtn" data-gran="quarter" data-block="{b["key"]}">季</button>'
             f'</span>')
+        idx_toggle = ''
+        if b.get("index_list"):
+            # 多个指数独立勾选, 默认全不勾选; 放在 details 里做下拉菜单
+            opts = ''.join(
+                f'<label class="idxopt"><input type="checkbox" class="idxchk" '
+                f'data-block="{b["key"]}" data-code="{sp["code"]}" value="{sp["code"]}">'
+                f'{sp["name"]}</label>'
+                for sp in b["index_list"])
+            idx_toggle = (
+                f'<details class="idxmenu"><summary class="idxtoggle">叠加指数 ▾</summary>'
+                f'<div class="idxpop"><div class="idxpop-t">基准指数（右轴，起点=1）</div>'
+                f'{opts}</div></details>')
         parts.append(
             f'<section class="block" style="border-top:5px solid {b["color"]}">'
             f'<div class="bhead" style="background:{b["color"]}">'
             f'<span class="bname">{b["name"]}</span>'
             f'<span class="bmeta">{len(b["funds"])} 只 · {last_date}</span>'
-            f'{switcher}</div>'
+            f'{idx_toggle}{switcher}</div>'
             f'<div class="cards">{"".join(cards_html)}</div>'
             f'<div class="panel"><div class="ptitle">总份额变化曲线（全部）</div>'
             f'<div class="chart big" id="total_{b["key"]}"></div></div>'
@@ -236,7 +334,15 @@ h1{{font-size:20px;text-align:center;color:#111;margin-bottom:4px}}
 .bhead{{padding:9px 14px;color:#fff;display:flex;align-items:center;gap:12px}}
 .bname{{font-size:15px;font-weight:bold}}
 .bmeta{{font-size:11px;opacity:.85;background:#fff3;border-radius:10px;padding:2px 9px}}
-.gran{{margin-left:auto;display:inline-flex;background:#0003;border-radius:6px;padding:2px;gap:2px}}
+.idxmenu{{margin-left:auto;position:relative}}
+.idxtoggle{{font-size:11px;color:#fff;cursor:pointer;list-style:none;background:#ffffff2e;border-radius:5px;padding:3px 9px;user-select:none;white-space:nowrap}}
+.idxtoggle::-webkit-details-marker{{display:none}}
+.idxtoggle:hover{{background:#ffffff45}}
+.idxpop{{position:absolute;right:0;top:24px;z-index:20;background:#fff;color:#222;border:1px solid #ddd;border-radius:7px;box-shadow:0 3px 12px #0003;padding:9px 11px;min-width:160px}}
+.idxpop-t{{font-size:10px;color:#888;margin-bottom:6px}}
+.idxopt{{display:flex;align-items:center;gap:6px;font-size:12px;padding:3px 2px;cursor:pointer;white-space:nowrap}}
+.idxopt input{{cursor:pointer}}
+.gran{{margin-left:14px;display:inline-flex;background:#0003;border-radius:6px;padding:2px;gap:2px}}
 .gbtn{{background:transparent;color:#fff;border:0;border-radius:4px;padding:3px 11px;font-size:11px;cursor:pointer;font-family:inherit;opacity:.75}}
 .gbtn:hover{{opacity:1}} .gbtn.active{{background:#fff;color:#222;opacity:1;font-weight:bold}}
 .cards{{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;padding:14px}}
@@ -267,13 +373,19 @@ var CHARTS=[];
 var _echartsInit=echarts.init;
 echarts.init=function(el,theme,opts){{var c=_echartsInit.call(echarts,el,theme,opts);CHARTS.push(c);return c;}};
 var GRAN={{}};  // 每个板块当前粒度 {{key: 'day'|'week'|'month'}}
-var UNIT={{day:'日',week:'周',month:'月'}};
-var ZOOM_N={{day:120,week:52,month:24}};  // 默认显示近 N 周期
+var IDX_ON={{}};  // 每个板块勾选的指数代码 {{key: [code, ...]}}, 默认全空
+document.querySelectorAll('.idxchk').forEach(function(ch){{
+  var k=ch.getAttribute('data-block');
+  (IDX_ON[k]=IDX_ON[k]||[]);
+  if(ch.checked) IDX_ON[k].push(ch.getAttribute('data-code'));
+}});
+var UNIT={{day:'日',week:'周',month:'月',quarter:'季'}};
+var ZOOM_N={{day:120,week:52,month:24,quarter:16}};  // 默认显示近 N 周期（季:近16季=4年）
 
 function zoomOpt(gran, withSlider){{
   // 用百分比近似: start = max(0, 1 - N/len)
   var a=ZOOM_N[gran];
-  var startPct=function(len){{return len>a ? Math.round((1-a/len)*100) : 0}};
+  var startPct=function(len){{return gran==='quarter' ? 0 : (len>a ? Math.round((1-a/len)*100) : 0)}};
   var arr=[];
   if(withSlider!==false) arr.push({{type:'slider',bottom:6,height:16,start:0,end:100,
     startValue:undefined,textStyle:{{fontSize:9}},borderColor:'#ccc'}});
@@ -281,17 +393,32 @@ function zoomOpt(gran, withSlider){{
   return {{arr:arr, startPct:startPct}};
 }}
 
-function lineOpt(series, names, gran){{
+var IDX_COLORS=['#1a1a1a','#1565c0','#6a1b9a','#00838f','#c62828','#ef6c00'];
+function lineOpt(series, names, gran, idxs){{
   var z=zoomOpt(gran, true);
   // 日期并集做统一横轴: 数据起点晚的品种在早期为 null(不连线), 而不是按索引错位左对齐
   var dset={{}};
   series.forEach(function(s){{ (s.data||[]).forEach(function(p){{ dset[p[0]]=1 }}) }});
+  (idxs||[]).forEach(function(ix){{ (ix.data||[]).forEach(function(p){{ dset[p[0]]=1 }}) }});
   var dates=Object.keys(dset).sort();
   var byDate=series.map(function(s){{
     var m={{}};
     (s.data||[]).forEach(function(p){{ m[p[0]]=p[1] }});
+    // dashed=true: 创业板在日/周/月下的季度+日线拼接, 用虚线且跨缺口相连
     return {{name:s.name, type:'line', data:dates.map(function(d){{return m[d]===undefined?null:m[d]}}),
-      showSymbol:false, smooth:true, connectNulls:false, lineStyle:{{width:1.5}}}};
+      showSymbol:false, smooth:true, connectNulls:!!s.dashed,
+      lineStyle:{{width:1.5, type:s.dashed?'dashed':'solid'}}}};
+  }});
+  // 叠加板块基准指数(右轴, 归一化净值, 起点=1.0); 每条指数独立颜色
+  var hasIdx=!!(idxs && idxs.length);
+  (idxs||[]).forEach(function(ix,ii){{
+    var im={{}}; (ix.data||[]).forEach(function(p){{ im[p[0]]=p[1] }});
+    var col=IDX_COLORS[ii%IDX_COLORS.length];
+    byDate.push({{name:ix.name+'（右轴=1）', type:'line', yAxisIndex:1,
+      data:dates.map(function(d){{return im[d]===undefined?null:im[d]}}),
+      showSymbol:false, smooth:true, connectNulls:true, z:5,
+      lineStyle:{{width:2,color:col,opacity:.85,type:'dashed'}},
+      itemStyle:{{color:col}}}});
   }});
   var sp=z.startPct(dates.length);
   z.arr.forEach(function(dz){{dz.start=sp; dz.end=100}});
@@ -299,9 +426,14 @@ function lineOpt(series, names, gran){{
     animation:false,
     tooltip:{{trigger:'axis'}},
     legend:{{type:'scroll',data:names,top:0,textStyle:{{fontSize:10}}}},
-    grid:{{left:45,right:20,top:30,bottom:58}},
+    grid:{{left:45,right:hasIdx?52:20,top:30,bottom:58}},
     xAxis:{{type:'category',data:dates,axisLabel:{{fontSize:9,rotate:30}}}},
-    yAxis:{{type:'value',axisLabel:{{fontSize:9,formatter:function(v){{return v>=1000?(v/1000).toFixed(0)+'k':v.toFixed(0)}}}}}},
+    yAxis:[
+      {{type:'value',axisLabel:{{fontSize:9,formatter:function(v){{return v>=1000?(v/1000).toFixed(0)+'k':v.toFixed(0)}}}}}},
+      {{type:'value',position:'right',scale:true,show:hasIdx,
+        axisLabel:{{fontSize:9,formatter:function(v){{return v.toFixed(2)}}}},
+        splitLine:{{show:false}}}}
+    ],
     dataZoom:z.arr,
     series:byDate
   }};
@@ -318,14 +450,33 @@ function renderBlock(b, gran){{
   if(scope) scope.querySelectorAll('.g-unit').forEach(function(e){{e.textContent=UNIT[gran]}});
 
   // 总份额曲线
+  // 创业板(有季度CSV)在日/周/月: 把季度点并进序列, 用虚线且跨缺口相连;
+  // 最后一个季度点紧接第一个周期点, 天然连成一段虚线。切到季度则纯季度序列、全部实线。
   var ss=b.funds.map(function(f){{
     var all=(DATA.series[f.code]||{{}})[gran]||[];
-    return {{name:f.name,data:all}};
+    var dashed=false;
+    if(gran!=='quarter' && DATA.qcodes.indexOf(f.code)>=0){{
+      var q=(DATA.series[f.code]||{{}}).quarter||[];
+      if(q.length){{
+        var seen={{}}; all.forEach(function(p){{seen[p[0]]=1}});
+        var extra=q.filter(function(p){{return !seen[p[0]]}});
+        all=all.concat(extra).sort(function(a,b){{return a[0]<b[0]?-1:a[0]>b[0]?1:0}});
+        dashed=true;
+      }}
+    }}
+    return {{name:f.name,data:all,dashed:dashed}};
   }}).filter(function(s){{return s.data.length}});
   var el=document.getElementById('total_'+b.key);
   if(el && ss.length){{
     var c=echarts.getInstanceByDom(el)||echarts.init(el);
-    c.setOption(lineOpt(ss,ss.map(function(s){{return s.name}}),gran), true);
+    // 该板块勾选的指数: 每条取对应粒度序列
+    var idxs=(IDX_ON[b.key]||[]).map(function(code){{
+      var seq=(DATA.index_series[code]||{{}})[gran]||[];
+      var meta=DATA.index_meta[code]||{{}};
+      return {{name:meta.name||code, data:seq}};
+    }}).filter(function(ix){{return ix.data.length}});
+    var allNames=ss.map(function(s){{return s.name}}).concat(idxs.map(function(ix){{return ix.name+'（右轴=1）'}}));
+    c.setOption(lineOpt(ss,allNames,gran,idxs), true);
   }}
 
   // 每只明细: 周期变化(柱) + 近10周期(面积)
@@ -383,6 +534,17 @@ document.querySelectorAll('.gbtn').forEach(function(btn){{
     var key=btn.getAttribute('data-block'), gran=btn.getAttribute('data-gran');
     var b=DATA.blocks.filter(function(x){{return x.key===key}})[0];
     if(b) renderBlock(b, gran);
+  }});
+}});
+document.querySelectorAll('.idxchk').forEach(function(ch){{
+  ch.addEventListener('change', function(){{
+    var key=ch.getAttribute('data-block'), code=ch.getAttribute('data-code');
+    var arr=IDX_ON[key]=IDX_ON[key]||[];
+    var i=arr.indexOf(code);
+    if(ch.checked && i<0) arr.push(code);
+    if(!ch.checked && i>=0) arr.splice(i,1);
+    var b=DATA.blocks.filter(function(x){{return x.key===key}})[0];
+    if(b) renderBlock(b, GRAN[key]||'day');
   }});
 }});
 
