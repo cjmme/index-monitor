@@ -256,10 +256,13 @@ def build_html(today):
             mon_is_newlow = bool(r["as_of"] and r["low_date"] == r["as_of"])
             low_col_note = ("当日低点（仍在创新低）" if mon_is_newlow
                             else f"历史最低点 {_pt(r['disp_low'], dec)}@{r['disp_low_date']}")
+            # 方案A: 涨幅单元格内嵌起涨点L2小字, 不新增列(避免拥挤), 让"涨幅基准"一眼可见
+            l2_s = _pt(lo, dec)
             gain_s = (f'<td class="gain" title="距今涨幅 = 当前点位 / 本波起涨点 − 1（随行情每天变动）；'
-                      f'起涨点 {_pt(lo, dec)}@{r["low_date"]}。'
+                      f'起涨点 {l2_s}@{r["low_date"]}。'
                       f'最低列={low_col_note}；最高列=本波峰值">'
-                      f'<span class="hint">距今</span>{gain:.0f}%</td>')
+                      f'<span class="hint">距今</span>{gain:.0f}%'
+                      f'<span class="l2p">起涨 {l2_s}</span></td>')
         else:
             gain_s = f'<td class="gain">{gain:.0f}%</td>'
 
@@ -279,6 +282,7 @@ th,td{{padding:4px 9px;border-bottom:1px solid #1c2128;text-align:center;white-s
 th{{color:#7d8590;border-bottom:1px solid #30363d}} td.name{{text-align:left;color:#e6edf3;font-weight:bold}}
 .gain{{color:#f85149;font-weight:bold}} .cur{{color:#e3b341;font-weight:bold}}
 .hint{{color:#7d8590;font-size:9px;font-weight:normal;margin-right:3px}}
+.l2p{{color:#7d8590;font-size:9px;font-weight:normal;margin-left:4px;white-space:nowrap}}
 .peak{{color:#f85149;font-weight:bold}} .lowc{{color:#3fb950;font-weight:bold}}
 .code{{color:#8b949e}} .stale{{color:#f0883e;font-size:10px;margin-left:6px;font-weight:normal}}
 .tag{{color:#ff4d6d;font-size:11px;font-weight:bold}}
@@ -326,7 +330,7 @@ function openActions(){{
 </table>
 <p class="legend">
 <b>列口径</b>：历史行 = 本轮谷底 → 其后峰顶（来自 episodes.json 现值配对），涨幅 = 峰顶/谷底-1；监控行 = 四段链「全局最低① → 其后最高② → 再跌下来的最低③(起涨点) → 再涨的最高④(本波峰值)」，
-「最低」列：还在创新低的品种显示③当日低点，已反弹的品种显示①历史最低点；「最高」列 = ④本波峰值；涨幅 = 当前点位/③起涨点-1（「距今」实时幅度，鼠标悬停涨幅可见起涨点与最低列口径）；持续天数 = 起涨点到本波峰值的自然日天数；今日点位 = 最近一次收盘价。<br>
+「最低」列：还在创新低的品种显示③当日低点，已反弹的品种显示①历史最低点；「最高」列 = ④本波峰值；涨幅 = 当前点位/③起涨点-1（「距今」实时幅度，涨幅格内「起涨 xxx」即③起涨点，鼠标悬停可见起涨日期与最低列口径）；持续天数 = 起涨点到本波峰值的自然日天数；今日点位 = 最近一次收盘价。<br>
 <b>颜色</b>：涨幅/最高 = <span style="color:#f85149">红</span>，最低 = <span style="color:#3fb950">绿</span>（A 股涨红跌绿）｜
 监控行左边框与徽标按涨幅档位：<span style="color:#d29922">20%</span> /
 <span style="color:#f0883e">50%</span> / <span style="color:#f85149">100%</span> /
