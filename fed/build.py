@@ -87,7 +87,12 @@ def build():
             f'<h2>{c["name"]} <small>{len(rows)} 个市场</small></h2>'
             f'{"".join(cards)}</section>')
 
-    stale_banner = ('<div class="stale">⚠ 抓取失败，显示上次快照（' + html.escape(d.get("stale_reason", "未知原因")) + '）</div>') if stale else ''
+    if stale:
+        kind = d.get("stale_kind", "fetch_fail")
+        lead = "⚠ 本次数据异常偏少，沿用上次快照" if kind == "drop" else "⚠ 抓取失败，显示上次快照"
+        stale_banner = '<div class="stale">' + lead + '（' + html.escape(d.get("stale_reason", "未知原因")) + '）</div>'
+    else:
+        stale_banner = ''
     total = len(markets)
 
     doc = HTML.format(

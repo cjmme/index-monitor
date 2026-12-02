@@ -88,6 +88,11 @@ def parse_events(raw_events):
     """
     out = []
     for ev in raw_events or []:
+        # 跳过已结算的历史 event：/public-search 不能像 /events 传 closed=false，
+        # 会把 2026/2025 年同月的旧市场一起返回，混入会导致页面出现重复月份。
+        closed = ev.get("closed")
+        if closed is True or (isinstance(closed, str) and closed.lower() == "true"):
+            continue
         title = (ev.get("title") or "").strip()
         markets = ev.get("markets") or []
         if not title or not markets:
@@ -148,11 +153,18 @@ def score_category(q):
 
 
 def fetch_all():
-    """多源抓取，返回合并去重后的市场列表。任一源成功即返回。"""
+    """两路抓取，返回合并去重后的市场列表。
+
+    路1 tag 宽口径: 按成交量拉 /events?tag=，覆盖高热议题。
+    路2 关键词专搜: /public-search?q=fed decision，不受 volume 排序截断影响，
+                   专门补回 January/March 这类低成交量的 FOMC 会议 event。
+    两路都解析、按 event.title 合并，不再「命中即 break」或「≥8 才兜底」——
+    否则某次 tag 返回恰好漏掉某个月，就再没有补救机会。
+    """
     merged = {}
     errors = []
 
-    # 1. 按 tag 拉
+    # 路1: tag 宽口径（第一个成功返回数据的 tag 即可，不必重复请求所有 tag）
     for tag in API["tags"]:
         try:
             data = _get(API["base"] + "/events",
@@ -162,20 +174,18 @@ def fetch_all():
             if data:
                 for m in parse_events(data):
                     merged.setdefault(m["q"], m)
-                if merged:
-                    break
+                break
         except Exception as e:
             errors.append(f"tag={tag}: {type(e).__name__}")
 
-    # 2. tag 全失败或结果太少 → 关键词搜索兜底
-    if len(merged) < 8:
-        for q in API["search_queries"]:
-            try:
-                data = _get(API["base"] + "/public-search", {"q": q}, API["timeout"])
-                for m in parse_events(data.get("events") or []):
-                    merged.setdefault(m["q"], m)
-            except Exception as e:
-                errors.append(f"search={q}: {type(e).__name__}")
+    # 路2: 关键词专搜（无条件执行，专捞各月会议决议）
+    for q in API["search_queries"]:
+        try:
+            data = _get(API["base"] + "/public-search", {"q": q}, API["timeout"])
+            for m in parse_events(data.get("events") or []):
+                merged.setdefault(m["q"], m)
+        except Exception as e:
+            errors.append(f"search={q}: {type(e).__name__}")
 
     if not merged:
         raise RuntimeError("所有数据源均失败: " + "; ".join(errors[:6]))
@@ -196,18 +206,18 @@ def fetch_all():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--force", action="store_true", help="强制重抓")
+    ap.add_argument("--force", action="store_true",
+                    help="强制更新：跳过骤降保护（人工确认新数据确实变少时用）")
     args = ap.parse_args()
 
-    stale = False
     try:
         markets = fetch_all()
-        note = ""
         print(f"抓取成功: {len(markets)} 个市场")
     except Exception as e:
         if OUT.exists():
             old = json.loads(OUT.read_text(encoding="utf-8"))
             old["stale"] = True
+            old["stale_kind"] = "fetch_fail"       # 抓取失败 / 网络不可达
             old["stale_reason"] = str(e)[:200]
             old["as_of"] = old.get("as_of") or _now_utc()
             OUT.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
@@ -215,6 +225,22 @@ def main():
             return 0
         print(f"抓取失败且无本地快照: {e}", file=sys.stderr)
         return 1
+
+    # 骤降保护：本次数量骤降则保留旧快照，标 stale，不覆盖、不刷新 as_of。
+    # 防止某次 API 抖动（漏掉某个月）把完整快照冲成残缺数据。--force 可人工绕过。
+    if not args.force and OUT.exists():
+        old = json.loads(OUT.read_text(encoding="utf-8"))
+        old_markets = old.get("markets") or []
+        old_n = len(old_markets)
+        if old_n >= 3 and len(markets) < old_n * 0.6:
+            old["stale"] = True
+            old["stale_kind"] = "drop"             # 结果骤降，沿用旧快照
+            old["stale_reason"] = (f"本次仅抓到 {len(markets)} 个，上次 {old_n} 个，"
+                                   f"疑似数据源抖动，已保留上次快照")
+            OUT.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+            print(f"骤降保护: 本次 {len(markets)} 个 < 上次 {old_n} 个的 60%，"
+                  f"保留旧快照（确认无误可加 --force 强制更新）", file=sys.stderr)
+            return 0
 
     OUT.parent.mkdir(parents=True, exist_ok=True)
     payload = {"as_of": _now_utc(), "source": "polymarket gamma api",

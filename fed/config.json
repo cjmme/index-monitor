@@ -3,7 +3,7 @@
   "api": {
     "base": "https://gamma-api.polymarket.com",
     "tags": ["fed", "federal-reserve", "fed-interest-rates", "interest-rates", "fed-rate", "us-federal-reserve"],
-    "search_queries": ["fed rate", "federal reserve", "fomc"],
+    "search_queries": ["fed decision", "fed rate", "federal reserve", "fomc"],
     "limit": 100,
     "min_volume": 500,
     "timeout": 25
