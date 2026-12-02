@@ -1,0 +1,31 @@
+name: diag-fed
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 诊断 Gamma API 返回的所有 Fed 事件
+        run: |
+          python3 - <<'PY'
+          import requests, json
+          B='https://gamma-api.polymarket.com'
+          # 1. 按 fed tag 拉(复刻生产参数)
+          r=requests.get(B+'/events',params={'tag':'fed','closed':'false','active':'true','order':'volume24hr','ascending':'false','limit':100},timeout=30)
+          print('HTTP',r.status_code)
+          data=r.json()
+          print('events 总数:',len(data) if isinstance(data,list) else type(data))
+          for ev in (data if isinstance(data,list) else []):
+              t=ev.get('title','')
+              if 'fed' in t.lower() or 'fomc' in t.lower() or 'rate' in t.lower():
+                  print(f"  TAG-EV | {t} | active={ev.get('active')} closed={ev.get('closed')} end={str(ev.get('endDate'))[:10]} slug={ev.get('slug')}")
+          # 2. 搜索接口(找一月)
+          for q in ['fed decision january','fomc january']:
+              r2=requests.get(B+'/public-search',params={'q':q},timeout=30)
+              d2=r2.json()
+              evs=d2.get('events',[]) if isinstance(d2,dict) else []
+              print(f'SEARCH {q!r}: {len(evs)} events')
+              for ev in evs[:12]:
+                  print(f"  S-EV | {ev.get('title')} | active={ev.get('active')} closed={ev.get('closed')} end={str(ev.get('endDate'))[:10]}")
+          PY
