@@ -6,30 +6,44 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: 诊断 January event 的 market 结构
+      - name: 诊断 fetch_all 完整流程
         run: |
           python3 - <<'PY'
-          import requests, json, sys
+          import sys, json, requests
           sys.path.insert(0,'fed')
           import fetch
           B='https://gamma-api.polymarket.com'
-          r=requests.get(B+'/events',params={'tag':'fed','closed':'false','active':'true','order':'volume24hr','ascending':'false','limit':100},timeout=30)
-          data=r.json()
-          for ev in data:
-              t=ev.get('title','')
-              if 'decision in' not in t.lower(): continue
-              print('='*60)
-              print('EVENT:',t,'| active',ev.get('active'),'closed',ev.get('closed'))
-              ms=ev.get('markets') or []
-              print('markets 数:',len(ms))
-              for m in ms:
-                  oc=m.get('outcomes'); op=m.get('outcomePrices')
-                  print(f"  Q={m.get('question')}")
-                  print(f"     outcomes={oc} prices={op} groupItemTitle={m.get('groupItemTitle')!r}")
-                  print(f"     vol={m.get('volume')} v24={m.get('volume24hr')} active={m.get('active')} closed={m.get('closed')}")
-              # 用生产函数解析
-              rec=fetch.parse_events([ev])
-              print('  >>> parse_events 产出:',json.dumps(rec,ensure_ascii=False)[:500])
-              for m in rec:
-                  print('  >>> score_category:',fetch.score_category(m['q']),'vol',m['vol'],'v24',m['v24'])
+          # 完整复刻 fetch_all, 加逐步日志
+          merged={}; errors=[]
+          for tag in fetch.API['tags']:
+              try:
+                  data=fetch._get(B+'/events',{'tag':tag,'closed':'false','active':'true','order':'volume24hr','ascending':'false','limit':fetch.API['limit']},fetch.API['timeout'])
+                  parsed=fetch.parse_events(data)
+                  print(f'TAG {tag!r}: HTTP events={len(data)} parsed={len(parsed)} titles={[m["q"] for m in parsed][:8]}')
+                  for m in parsed: merged.setdefault(m['q'],m)
+                  if merged:
+                      print(f'  -> break at tag {tag!r}, merged={len(merged)}')
+                      break
+              except Exception as e:
+                  errors.append(f'{tag}: {type(e).__name__}')
+          print('AFTER TAGS merged keys:',list(merged.keys()))
+          if len(merged)<8:
+              print(' -> merged<8, 走 search 兜底')
+              for q in fetch.API['search_queries']:
+                  try:
+                      data=fetch._get(B+'/public-search',{'q':q},fetch.API['timeout'])
+                      ps=fetch.parse_events(data.get('events') or [])
+                      for m in ps: merged.setdefault(m['q'],m)
+                      print(f'  SEARCH {q!r}: +{len(ps)}')
+                  except Exception as e: errors.append(f'search {q}: {type(e).__name__}')
+          print('FINAL merged keys:',list(merged.keys()))
+          # 过滤
+          markets=[]
+          for m in merged.values():
+              key,s=fetch.score_category(m['q'])
+              vol=max(m['vol'],m['v24'])
+              print(f'  FILTER {m["q"]!r}: cat={key} score={s} vol={vol} -> {"PASS" if s>=2 and vol>=fetch.API["min_volume"] else "DROP"}')
+              if s>=2 and vol>=fetch.API['min_volume']:
+                  m['cat']=key; markets.append(m)
+          print('=== fetch_all 最终返回',len(markets),'个:',[m['q'] for m in markets])
           PY
