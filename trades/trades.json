@@ -631,24 +631,28 @@
      "date": "2026-07-29",
      "type": "buy",
      "product": "广发",
+     "note": "长线",
      "point": 5647
     },
     {
      "date": "2026-09-28",
      "type": "buy",
      "product": "广发",
+     "note": "长线",
      "point": 5348
     },
     {
      "date": "2026-10-22",
      "type": "buy",
      "product": "广发",
+     "note": "长线",
      "point": 4911
     },
     {
      "date": "2026-11-16",
      "type": "buy",
      "product": "广发",
+     "note": "长线",
      "point": 4771
     }
    ],
