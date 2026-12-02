@@ -150,6 +150,48 @@ def resample(pts, gran):
     return [buckets[k] for k in sorted(buckets)]
 
 
+def build_totals(blocks, series):
+    """板块合计线：板块内全部 ETF 按日期对齐求和，从「共同齐全日」归一到 1。
+    - 共同齐全日 = 板块内所有 ETF 都有份额数据的第一天，避免纳入 ETF 数量变化造成虚假跳升。
+    - 返回 {key: {gran: [[date, norm, actual_yi], ...], '_dashed': bool}}
+      norm=归一值(右轴), actual_yi=当日实际合计亿份(tooltip 用)。
+    - 创业板(有季度CSV)在 day/week/month 把季度点并入各只序列后再对齐求和，
+      合计线同样用虚线跨缺口相连（规则与单只线一致）。
+    """
+    totals = {}
+    for b in blocks:
+        funds = [f["code"] for f in b["funds"]]
+        has_q = any(c in QUARTER for c in funds)
+        per = {}
+        for gran in ("day", "week", "month", "quarter"):
+            maps = []
+            for c in funds:
+                m = {d: v for d, v in series.get(c, {}).get(gran, [])}
+                if gran != "quarter" and c in QUARTER:
+                    for d, v in series.get(c, {}).get("quarter", []):
+                        if d not in m:
+                            m[d] = v  # 季度历史采样点补齐早期
+                maps.append(m)
+            maps = [m for m in maps if m]
+            if not maps:
+                per[gran] = []
+                continue
+            common = set(maps[0])
+            for m in maps[1:]:
+                common &= set(m)  # 只保留所有 ETF 都齐全的日期
+            common = sorted(common)
+            if not common:
+                per[gran] = []
+                continue
+            sums = [(d, round(sum(m[d] for m in maps), 4)) for d in common]
+            base = sums[0][1]
+            per[gran] = ([[d, round(v / base, 4), v] for d, v in sums]
+                         if base and base > 0 else [])
+        per["_dashed"] = has_q
+        totals[b["key"]] = per
+    return totals
+
+
 def build():
     codes = []
     for g in CONF["groups"]:
@@ -233,10 +275,11 @@ def build():
             "index_list": idx_list,
         })
 
-    return render(blocks, series, last_date, index_series, index_meta)
+    totals = build_totals(blocks, series)
+    return render(blocks, series, last_date, index_series, index_meta, totals)
 
 
-def render(blocks, series, last_date, index_series=None, index_meta=None):
+def render(blocks, series, last_date, index_series=None, index_meta=None, totals=None):
     # 方案A: 共享公共 echarts.min.js（发布时复制到站点根目录），加载失败才回退 CDN
     js = ('<script src="echarts.min.js"></script>'
           '<script>if(typeof echarts==="undefined"){document.write('
@@ -249,7 +292,8 @@ def render(blocks, series, last_date, index_series=None, index_meta=None):
     payload = json.dumps({"blocks": blocks, "series": series,
                           "qcodes": sorted(QUARTER),
                           "index_series": index_series or {},
-                          "index_meta": index_meta or {}},
+                          "index_meta": index_meta or {},
+                          "totals": totals or {}},
                          ensure_ascii=False, separators=(",", ":"))
 
     # 生成板块 HTML + 图表容器
@@ -314,7 +358,8 @@ def render(blocks, series, last_date, index_series=None, index_meta=None):
             f'<span class="bmeta">{len(b["funds"])} 只 · {last_date}</span>'
             f'{idx_toggle}{switcher}</div>'
             f'<div class="cards">{"".join(cards_html)}</div>'
-            f'<div class="panel"><div class="ptitle">总份额变化曲线（全部）</div>'
+            f'<div class="panel"><div class="ptitle">总份额变化曲线（全部）'
+            f'<span class="plegend">黑粗线=板块合计（右轴①，起点=1）· 彩虚线=指数（右轴②独立缩放，起点=1）· 细彩线=单只（左轴，亿份）</span></div>'
             f'<div class="chart big" id="total_{b["key"]}"></div></div>'
             f'{"".join(details)}'
             f'</section>')
@@ -356,6 +401,7 @@ h1{{font-size:20px;text-align:center;color:#111;margin-bottom:4px}}
 .up{{color:#d64545}} .down{{color:#2e9e5b}}
 .panel{{margin:0 14px 14px;border:1px solid #eee;border-radius:7px;padding:10px 12px}}
 .ptitle,.dtitle{{font-size:12px;font-weight:bold;color:#333;margin-bottom:6px}}
+.plegend{{font-weight:normal;color:#999;font-size:10px;margin-left:8px}}
 .chart{{width:100%;height:250px}} .chart.big{{height:320px}}
 .detail-pair{{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 14px 14px}}
 .detail{{border:1px solid #eee;border-radius:7px;padding:10px 12px}}
@@ -393,13 +439,15 @@ function zoomOpt(gran, withSlider){{
   return {{arr:arr, startPct:startPct}};
 }}
 
-var IDX_COLORS=['#1a1a1a','#1565c0','#6a1b9a','#00838f','#c62828','#ef6c00'];
-function lineOpt(series, names, gran, idxs){{
+var IDX_COLORS=['#1565c0','#6a1b9a','#00838f','#c62828','#ef6c00','#3949ab'];
+var TOTAL_COLOR='#111';  // 板块合计线: 黑色加粗, 与彩色指数区分
+function lineOpt(series, names, gran, idxs, total){{
   var z=zoomOpt(gran, true);
   // 日期并集做统一横轴: 数据起点晚的品种在早期为 null(不连线), 而不是按索引错位左对齐
   var dset={{}};
   series.forEach(function(s){{ (s.data||[]).forEach(function(p){{ dset[p[0]]=1 }}) }});
   (idxs||[]).forEach(function(ix){{ (ix.data||[]).forEach(function(p){{ dset[p[0]]=1 }}) }});
+  if(total && total.map){{ Object.keys(total.map).forEach(function(d){{dset[d]=1}}) }}
   var dates=Object.keys(dset).sort();
   var byDate=series.map(function(s){{
     var m={{}};
@@ -409,12 +457,23 @@ function lineOpt(series, names, gran, idxs){{
       showSymbol:false, smooth:true, connectNulls:!!s.dashed,
       lineStyle:{{width:1.5, type:s.dashed?'dashed':'solid'}}}};
   }});
-  // 叠加板块基准指数(右轴, 归一化净值, 起点=1.0); 每条指数独立颜色
+  var hasTotal=!!(total && total.map);
   var hasIdx=!!(idxs && idxs.length);
+  var nRight=(hasTotal?1:0)+(hasIdx?1:0);
+  // 板块合计线(右轴①, 归一化起点=1, 加粗黑色, 默认显示); 创业板季度拼接用虚线
+  if(hasTotal){{
+    var tm=total.map;
+    byDate.push({{name:total.name, type:'line', yAxisIndex:1, z:6,
+      data:dates.map(function(d){{return tm[d]===undefined?null:{{value:tm[d][0],real:tm[d][1]}}}}),
+      showSymbol:false, smooth:true, connectNulls:true,
+      lineStyle:{{width:3,color:TOTAL_COLOR,opacity:.92,type:total.dashed?'dashed':'solid'}},
+      itemStyle:{{color:TOTAL_COLOR}}}});
+  }}
+  // 叠加板块基准指数(右轴②, 独立缩放, 归一化起点=1.0); 每条指数独立颜色
   (idxs||[]).forEach(function(ix,ii){{
     var im={{}}; (ix.data||[]).forEach(function(p){{ im[p[0]]=p[1] }});
     var col=IDX_COLORS[ii%IDX_COLORS.length];
-    byDate.push({{name:ix.name+'（右轴=1）', type:'line', yAxisIndex:1,
+    byDate.push({{name:ix.name+'（右轴②=1）', type:'line', yAxisIndex:2,
       data:dates.map(function(d){{return im[d]===undefined?null:im[d]}}),
       showSymbol:false, smooth:true, connectNulls:true, z:5,
       lineStyle:{{width:2,color:col,opacity:.85,type:'dashed'}},
@@ -424,13 +483,30 @@ function lineOpt(series, names, gran, idxs){{
   z.arr.forEach(function(dz){{dz.start=sp; dz.end=100}});
   return {{
     animation:false,
-    tooltip:{{trigger:'axis'}},
+    tooltip:{{trigger:'axis', formatter:function(ps){{
+      if(!ps||!ps.length) return '';
+      var head='<div style="font-size:11px;color:#666;margin-bottom:3px">'+ps[0].axisValue+'</div>';
+      var rows=ps.map(function(p){{
+        var val=p.value;  // 合计线的数值(ECharts 会展平到 .value)
+        if(val===null||val===undefined) return '';
+        var extra='';
+        // 合计线的实际亿份挂在 p.data.real 上(p.value 只是归一化值)
+        if(p.data && typeof p.data==='object' && p.data.real!=null)
+          extra=' <span style="color:#888">· 合计 '+p.data.real.toFixed(0)+' 亿份</span>';
+        var shown=(typeof val==='number')?(+val.toFixed(3)):val;
+        return '<div>'+p.marker+p.seriesName+'：'+shown+extra+'</div>';
+      }}).join('');
+      return head+rows;
+    }}}},
     legend:{{type:'scroll',data:names,top:0,textStyle:{{fontSize:10}}}},
-    grid:{{left:45,right:hasIdx?52:20,top:30,bottom:58}},
+    grid:{{left:45,right:(hasTotal&&hasIdx)?108:(nRight?52:20),top:30,bottom:58}},
     xAxis:{{type:'category',data:dates,axisLabel:{{fontSize:9,rotate:30}}}},
     yAxis:[
       {{type:'value',axisLabel:{{fontSize:9,formatter:function(v){{return v>=1000?(v/1000).toFixed(0)+'k':v.toFixed(0)}}}}}},
-      {{type:'value',position:'right',scale:true,show:hasIdx,
+      {{type:'value',position:'right',scale:true,show:hasTotal,
+        axisLabel:{{fontSize:9,color:TOTAL_COLOR,formatter:function(v){{return v.toFixed(2)}}}},
+        splitLine:{{show:false}}}},
+      {{type:'value',position:'right',offset:hasTotal?56:0,scale:true,show:hasIdx,
         axisLabel:{{fontSize:9,formatter:function(v){{return v.toFixed(2)}}}},
         splitLine:{{show:false}}}}
     ],
@@ -475,8 +551,16 @@ function renderBlock(b, gran){{
       var meta=DATA.index_meta[code]||{{}};
       return {{name:meta.name||code, data:seq}};
     }}).filter(function(ix){{return ix.data.length}});
-    var allNames=ss.map(function(s){{return s.name}}).concat(idxs.map(function(ix){{return ix.name+'（右轴=1）'}}));
-    c.setOption(lineOpt(ss,allNames,gran,idxs), true);
+    // 板块合计线: 从共同齐全日归一到1, 走右轴; 创业板日/周/月用虚线(季度+日线拼接)
+    var tb=DATA.totals[b.key]||{{}};
+    var td=tb[gran]||[];
+    var total=td.length ? {{name:'板块合计（右轴①=1）',
+      map:td.reduce(function(o,p){{o[p[0]]=[p[1],p[2]];return o}},{{}}),
+      dashed:(!!tb._dashed && gran!=='quarter')}} : null;
+    var allNames=ss.map(function(s){{return s.name}})
+      .concat(total?[total.name]:[])
+      .concat(idxs.map(function(ix){{return ix.name+'（右轴②=1）'}}));
+    c.setOption(lineOpt(ss,allNames,gran,idxs,total), true);
   }}
 
   // 每只明细: 周期变化(柱) + 近10周期(面积)
