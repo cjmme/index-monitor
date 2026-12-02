@@ -1,0 +1,33 @@
+name: diag-mkts
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 验证 search 返回的 markets 结构
+        run: |
+          python3 - <<'PY'
+          import requests, json
+          B='https://gamma-api.polymarket.com'
+          r=requests.get(B+'/public-search',params={'q':'fed decision'},timeout=30)
+          print('HTTP',r.status_code)
+          for ev in r.json().get('events',[]):
+              t=ev.get('title','')
+              if 'fed decision in' not in t.lower() or ev.get('closed'): continue
+              ms=ev.get('markets') or []
+              bins=0
+              for m in ms:
+                  oc=m.get('outcomes'); op=m.get('outcomePrices')
+                  if isinstance(oc,str):
+                      try: oc=json.loads(oc)
+                      except: oc=[]
+                  if isinstance(op,str):
+                      try: op=json.loads(op)
+                      except: op=[]
+                  if len(oc)==2 and len(op)==2: bins+=1
+              vol=sum(float(m.get('volume') or 0) for m in ms)
+              v24=sum(float(m.get('volume24hr') or 0) for m in ms)
+              print(f'MKT | {t} | markets={len(ms)} bins={bins} vol={vol:.0f} v24={v24:.0f}')
+          PY
