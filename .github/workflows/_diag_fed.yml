@@ -6,26 +6,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: 诊断 Gamma API 返回的所有 Fed 事件
+      - name: 诊断 January event 的 market 结构
         run: |
           python3 - <<'PY'
-          import requests, json
+          import requests, json, sys
+          sys.path.insert(0,'fed')
+          import fetch
           B='https://gamma-api.polymarket.com'
-          # 1. 按 fed tag 拉(复刻生产参数)
           r=requests.get(B+'/events',params={'tag':'fed','closed':'false','active':'true','order':'volume24hr','ascending':'false','limit':100},timeout=30)
-          print('HTTP',r.status_code)
           data=r.json()
-          print('events 总数:',len(data) if isinstance(data,list) else type(data))
-          for ev in (data if isinstance(data,list) else []):
+          for ev in data:
               t=ev.get('title','')
-              if 'fed' in t.lower() or 'fomc' in t.lower() or 'rate' in t.lower():
-                  print(f"  TAG-EV | {t} | active={ev.get('active')} closed={ev.get('closed')} end={str(ev.get('endDate'))[:10]} slug={ev.get('slug')}")
-          # 2. 搜索接口(找一月)
-          for q in ['fed decision january','fomc january']:
-              r2=requests.get(B+'/public-search',params={'q':q},timeout=30)
-              d2=r2.json()
-              evs=d2.get('events',[]) if isinstance(d2,dict) else []
-              print(f'SEARCH {q!r}: {len(evs)} events')
-              for ev in evs[:12]:
-                  print(f"  S-EV | {ev.get('title')} | active={ev.get('active')} closed={ev.get('closed')} end={str(ev.get('endDate'))[:10]}")
+              if 'decision in' not in t.lower(): continue
+              print('='*60)
+              print('EVENT:',t,'| active',ev.get('active'),'closed',ev.get('closed'))
+              ms=ev.get('markets') or []
+              print('markets 数:',len(ms))
+              for m in ms:
+                  oc=m.get('outcomes'); op=m.get('outcomePrices')
+                  print(f"  Q={m.get('question')}")
+                  print(f"     outcomes={oc} prices={op} groupItemTitle={m.get('groupItemTitle')!r}")
+                  print(f"     vol={m.get('volume')} v24={m.get('volume24hr')} active={m.get('active')} closed={m.get('closed')}")
+              # 用生产函数解析
+              rec=fetch.parse_events([ev])
+              print('  >>> parse_events 产出:',json.dumps(rec,ensure_ascii=False)[:500])
+              for m in rec:
+                  print('  >>> score_category:',fetch.score_category(m['q']),'vol',m['vol'],'v24',m['v24'])
           PY
