@@ -1,0 +1,33 @@
+name: diag-march
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 查 March/Fed Decision 事件
+        run: |
+          python3 - <<'PY'
+          import requests, datetime
+          B='https://gamma-api.polymarket.com'
+          for q in ['fed decision march','fed decision','fomc march']:
+              try:
+                  r=requests.get(B+'/public-search',params={'q':q},timeout=30)
+                  d=r.json()
+                  evs=d.get('events',[]) if isinstance(d,dict) else []
+                  print(f'SEARCH {q!r}: {len(evs)} events')
+                  for ev in evs:
+                      print(f"  S-EV | {ev.get('title')} | active={ev.get('active')} closed={ev.get('closed')} end={str(ev.get('endDate'))[:10]} slug={ev.get('slug')}")
+              except Exception as e:
+                  print(f'SEARCH {q!r} ERR {e}')
+          try:
+              r=requests.get(B+'/events',params={'tag':'fed','closed':'false','active':'true','order':'volume24hr','ascending':'false','limit':100},timeout=30)
+              for ev in r.json():
+                  t=ev.get('title','')
+                  if 'decision in' in t.lower():
+                      print(f"TAG-DECISION | {t} | end={str(ev.get('endDate'))[:10]}")
+          except Exception as e:
+              print('TAG ERR',e)
+          print('NOW',datetime.datetime.now(datetime.timezone.utc).isoformat())
+          PY
