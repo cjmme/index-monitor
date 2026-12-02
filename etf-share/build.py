@@ -308,7 +308,7 @@ def render(blocks, series, last_date, index_series=None, index_meta=None):
                 f'<div class="idxpop"><div class="idxpop-t">基准指数（右轴，起点=1）</div>'
                 f'{opts}</div></details>')
         parts.append(
-            f'<section class="block" style="border-top:5px solid {b["color"]}">'
+            f'<section class="block" data-block="{b["key"]}" style="border-top:5px solid {b["color"]}">'
             f'<div class="bhead" style="background:{b["color"]}">'
             f'<span class="bname">{b["name"]}</span>'
             f'<span class="bmeta">{len(b["funds"])} 只 · {last_date}</span>'
@@ -446,7 +446,7 @@ function renderBlock(b, gran){{
     btn.classList.toggle('active', btn.getAttribute('data-gran')===gran);
   }});
   // 标题单位文案
-  var scope=document.querySelector('.block:has(.gbtn[data-block="'+b.key+'"])');
+  var scope=document.querySelector('.block[data-block="'+b.key+'"]');
   if(scope) scope.querySelectorAll('.g-unit').forEach(function(e){{e.textContent=UNIT[gran]}});
 
   // 总份额曲线
@@ -521,8 +521,13 @@ function renderBlock(b, gran){{
 }}
 
 // 初次渲染 + 绑定切换按钮
+// 防御: 每个板块独立 try/catch, 任一板块异常只影响自己, 不再拖垮全部 66 个图
+function safeRender(b, gran){{
+  try{{ renderBlock(b, gran) }}
+  catch(e){{ console.error('[etf-share] 板块 '+b.key+' 渲染失败:', e) }}
+}}
 DATA.blocks.forEach(function(b){{
-  renderBlock(b, 'day');
+  safeRender(b, 'day');
   // 同板块图表联动(缩放一个, 其他同步)
   var ids=['total_'+b.key];
   b.funds.forEach(function(f){{ ids.push('dd_'+b.key+'_'+f.code) }});
@@ -533,7 +538,7 @@ document.querySelectorAll('.gbtn').forEach(function(btn){{
   btn.addEventListener('click', function(){{
     var key=btn.getAttribute('data-block'), gran=btn.getAttribute('data-gran');
     var b=DATA.blocks.filter(function(x){{return x.key===key}})[0];
-    if(b) renderBlock(b, gran);
+    if(b) safeRender(b, gran);
   }});
 }});
 document.querySelectorAll('.idxchk').forEach(function(ch){{
@@ -544,7 +549,7 @@ document.querySelectorAll('.idxchk').forEach(function(ch){{
     if(ch.checked && i<0) arr.push(code);
     if(!ch.checked && i>=0) arr.splice(i,1);
     var b=DATA.blocks.filter(function(x){{return x.key===key}})[0];
-    if(b) renderBlock(b, GRAN[key]||'day');
+    if(b) safeRender(b, GRAN[key]||'day');
   }});
 }});
 
