@@ -265,10 +265,10 @@ def main():
         for c, v in row.items():
             shares[c][d] = v
         got_days += 1
-    # 截取最近 N 天
-    keep = set(recent_trade_dates(args.days))
-    for c in shares:
-        shares[c] = {d: v for d, v in shares[c].items() if d in keep}
+    # 永久累积: 落盘历史全部保留, 不再按"最近 N 个交易日"滑动裁剪。
+    # 旧逻辑每天裁掉头部最早几天, 起点会随日期不断前移
+    # (2023-12-25 → 2024-01-02), 属于设计缺陷, 已废弃。
+    # --days 现在只用于 --rebuild 时决定抓取范围, 不再裁剪已有数据。
 
     # 深市: 优先深交所 fund_jjgm 每日历史(逐日累积, 与沪市同模式);
     # 失败再退到深交所当前快照; 最后才用腾讯字段[72]当日兜底。
@@ -279,11 +279,9 @@ def main():
         for c in sz_codes:
             hist = fetch_szse_history(c)
             if hist:
-                # 只保留最近 HISTORY_DAYS 天, 增量 merge 进已落盘(旧数据不动)
-                keep = set(recent_trade_dates(HISTORY_DAYS))
+                # 增量 merge 进已落盘(旧数据不动), 不再按滑动窗口裁剪
                 for d, v in hist.items():
-                    if d in keep:
-                        shares[c][d] = v
+                    shares[c][d] = v
                 hist_ok += 1
         if hist_ok:
             print(f"深市历史(深交所fund_jjgm): {hist_ok}/{len(sz_codes)} 只, "
@@ -309,7 +307,7 @@ def main():
                     print("深市快照抓取失败, 沿用已落盘历史")
 
     save_shares(shares)
-    n_dates = len(keep & {d for c in shares for d in shares[c]})
+    n_dates = len({d for c in shares for d in shares[c]})
     total = sum(len(v) for v in shares.values())
     print(f"抓取完成: 上交所新增 {got_days} 个交易日, 共 {total} 条份额记录, "
           f"覆盖 {n_dates} 个日期, 耗时 {time.time()-t0:.1f}s")
