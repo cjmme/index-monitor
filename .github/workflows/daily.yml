@@ -7,7 +7,8 @@ name: daily
 #   STEP2B trades/ 买卖点图表（增量抓取行情, 生成浅色图表页）
 #   STEP2C etf-share/ ETF份额追踪（上交所官方份额历史 + 腾讯收盘价, 生成份额页）
 #   STEP2D fed/       Polymarket 美联储利率概率（Gamma API, 失败保留上次快照）
-#   STEP3  数据快照 commit 回本仓库（six-worth/data + drawdown/data + trades/data + etf-share/data + fed/data）
+#   STEP2E fullreturn/ 全收益指数对比（中证/国证全历史, 生成 fullreturn/dashboard.html）
+#   STEP3  数据快照 commit 回本仓库（six-worth/data + drawdown/data + trades/data + etf-share/data + fullreturn/data + fed/data）
 #   STEP4  build_combined.py 合成单页，发布到 index-monitor-pages
 #   STEP5  两块消息合并为一次 Server酱 微信推送
 
@@ -101,6 +102,12 @@ jobs:
           python3 fed/fetch.py
           python3 fed/build.py
 
+      # ---- STEP2E: 全收益指数对比（中证/国证官网抓全历史，生成 fullreturn/dashboard.html）----
+      - name: STEP2E 生成全收益指数对比页
+        run: |
+          python3 fullreturn/fetch.py
+          python3 fullreturn/build.py
+
       # ---- STEP3: 数据快照 commit 回本仓库 ----
       - name: STEP3 提交数据快照
         run: |
@@ -108,7 +115,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           # 只提交实际存在的数据目录（缺失目录跳过，避免 pathspec 报错）
-          for d in six-worth/data drawdown/data trades/data etf-share/data fed/data; do
+          for d in six-worth/data drawdown/data trades/data etf-share/data fullreturn/data fed/data; do
             [ -d "$d" ] && git add "$d"
           done
           if git diff --cached --quiet; then
@@ -141,7 +148,7 @@ jobs:
           set -e
           # HTTPS + 专用 token：origin 自带凭据，clone 与 push 都走 HTTPS，无需 SSH key
           git clone --depth 1 "https://x-access-token:${PAGES_TOKEN}@github.com/${PAGES_REPO}.git" pages_repo
-          python3 build_combined.py pages_repo/ six-worth/index.html drawdown/dashboard.html rally/dashboard.html trades/dashboard.html etf-share/dashboard.html fed/dashboard.html
+          python3 build_combined.py pages_repo/ six-worth/index.html drawdown/dashboard.html rally/dashboard.html trades/dashboard.html etf-share/dashboard.html fullreturn/dashboard.html fed/dashboard.html
           rm -f pages_repo/page-a.html pages_repo/page-b.html   # 清理早期命名的残留
           cd pages_repo
           git config user.name "chart-bot"

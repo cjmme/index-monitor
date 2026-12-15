@@ -1,0 +1,13 @@
+{
+  "_说明": "全收益指数对比页配置。8 个指数的全收益代码(经官网核验,图中原标注有笔误已修正)、展示名称、基日(1000点=0%)。日线收盘落盘到 data/{code}.csv(date,close),fetch.py 增量抓取,build.py 算归一化/CAGR/最大回撤并渲染。",
+  "indices": [
+    {"code": "H00905", "name": "中证500全收益", "color": "#e8a33d", "source": "csindex", "base": "2004-12-31", "_note": "图中标 H00995 有误,官网 H00995=全指公用;正确码 H00905(500收益)"},
+    {"code": "H00852", "name": "中证1000全收益", "color": "#d94a5a", "source": "csindex", "base": "2004-12-31"},
+    {"code": "000510CNY010", "name": "中证A500全收益", "color": "#c0536b", "source": "csindex", "base": "2004-12-31"},
+    {"code": "H00300", "name": "沪深300全收益", "color": "#9b6fc0", "source": "csindex", "base": "2004-12-31"},
+    {"code": "932000CNY010", "name": "中证2000全收益", "color": "#5b9bd5", "source": "csindex", "base": "2013-12-31", "_note": "发布较晚,实际数据起点=基日"},
+    {"code": "930050CNY010", "name": "中证A50全收益", "color": "#3d7fb8", "source": "csindex", "base": "2014-12-31"},
+    {"code": "399606", "name": "创业板全收益", "color": "#3aa88a", "source": "cnindex", "base": "2010-05-31", "_note": "深市指数,走国证接口;深交所成立于此基日"},
+    {"code": "000688CNY01", "name": "科创50全收益", "color": "#5f8f6a", "source": "csindex", "base": "2019-12-31", "_note": "图中标 000688CNY011 有误,官网为 000688CNY01"}
+  ]
+}

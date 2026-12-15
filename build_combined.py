@@ -26,6 +26,7 @@ PAGE_META = [
     ("rally", "历史最大涨幅", "rally-dashboard.html"),
     ("trades", "买卖点", "trades-dashboard.html"),
     ("etf-share", "ETF份额追踪", "etf-share-dashboard.html"),
+    ("fullreturn", "全收益指数对比", "fullreturn-dashboard.html"),
     ("fed", "美联储利率", "fed-dashboard.html"),
 ]
 
