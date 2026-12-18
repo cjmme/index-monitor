@@ -182,39 +182,59 @@ def fetch_szse_snapshot(retries=2):
 def fetch_szse_history(code, start=None, end=None, retries=4):
     """深交所基金规模历史(官方): CATALOGID=fund_jjgm, txtDm=6位代码。
 
-    关键: 必须传 txtStart/txtEnd 才能取到长历史（不传默认只返回最近约11个交易日）。
+    关键1: 必须传 txtStart/txtEnd 才能取到长历史（不传默认只返回最近约11个交易日）。
+    关键2: 接口分页——每页约20条, metadata.pagecount 为总页数; 必须逐页翻完
+           才能拿到整段日期的每一天(只取第1页会导致每季度只留季末约20天, 中间空档)。
     接口对单次跨度有限制（>6个月实测返回0），因此按自然季度分段由调用方循环。
     返回 {date: 份额(份)}，单位万份 → ×10000。失败返回 {}。
     """
-    params = {"SHOWTYPE": "JSON", "CATALOGID": "fund_jjgm", "TABKEY": "tab1",
-              "loading": "first", "txtDm": code, "random": "0.5"}
-    if start:
-        params["txtStart"] = start
-    if end:
-        params["txtEnd"] = end
     h = {**UA, "Referer": "https://fund.szse.cn/marketdata/fundslist/index.html"}
-    for attempt in range(retries):
+
+    def get_page(page):
+        params = {"SHOWTYPE": "JSON", "CATALOGID": "fund_jjgm", "TABKEY": "tab1",
+                  "loading": "first", "txtDm": code, "random": str(page * 0.1 + 0.1),
+                  "PAGENO": str(page), "PAGESIZE": "20"}
+        if start:
+            params["txtStart"] = start
+        if end:
+            params["txtEnd"] = end
+        for attempt in range(retries):
+            try:
+                r = requests.get(SZSE_URL, params=params, headers=h, timeout=25)
+                blocks = r.json()
+                rows, meta = [], {}
+                for blk in blocks:
+                    rows.extend(blk.get("data") or [])
+                    if blk.get("metadata"):
+                        meta = blk["metadata"]
+                return rows, meta
+            except Exception:
+                if attempt + 1 < retries:
+                    time.sleep(1.5 * (attempt + 1))
+        return [], {}
+
+    out = {}
+    page = 1
+    max_page = 1
+    while page <= max_page and page <= 20:  # 安全上限20页, 防接口异常
+        rows, meta = get_page(page)
+        if not rows:
+            break
         try:
-            r = requests.get(SZSE_URL, params=params, headers=h, timeout=25)
-            blocks = r.json()
-            rows = []
-            for blk in blocks:
-                rows.extend(blk.get("data") or [])
-            out = {}
-            for row in rows:
-                d = (row.get("size_date") or "")[:10]
-                raw = row.get("current_size")
-                if not d or raw in (None, ""):
-                    continue
-                try:
-                    out[d] = int(round(float(str(raw).replace(",", "")) * 10000))  # 万份→份
-                except (ValueError, TypeError):
-                    continue
-            return out
-        except Exception:
-            if attempt + 1 < retries:
-                time.sleep(1.5 * (attempt + 1))
-    return {}
+            max_page = int(meta.get("pagecount") or 1)
+        except (ValueError, TypeError):
+            max_page = 1
+        for row in rows:
+            d = (row.get("size_date") or "")[:10]
+            raw = row.get("current_size")
+            if not d or raw in (None, ""):
+                continue
+            try:
+                out[d] = int(round(float(str(raw).replace(",", "")) * 10000))  # 万份→份
+            except (ValueError, TypeError):
+                continue
+        page += 1
+    return out
 
 
 def quarter_ranges(start_year=2023, start_month=11):

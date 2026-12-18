@@ -482,7 +482,95 @@
           "market": "sz",
           "name": "创业板ETF华夏"
         }
-      ]
+      ],
+      "universe": [
+        {
+          "code": "159205",
+          "market": "sz",
+          "name": "创业板ETF东财"
+        },
+        {
+          "code": "159247",
+          "market": "sz",
+          "name": "创业板ETF汇添富"
+        },
+        {
+          "code": "159675",
+          "market": "sz",
+          "name": "创业板增强ETF嘉实"
+        },
+        {
+          "code": "159676",
+          "market": "sz",
+          "name": "创业板增强ETF富国"
+        },
+        {
+          "code": "159808",
+          "market": "sz",
+          "name": "创100ETF融通"
+        },
+        {
+          "code": "159810",
+          "market": "sz",
+          "name": "创业板ETF浦银"
+        },
+        {
+          "code": "159821",
+          "market": "sz",
+          "name": "创业板ETF中银证券"
+        },
+        {
+          "code": "159908",
+          "market": "sz",
+          "name": "创业板ETF博时"
+        },
+        {
+          "code": "159915",
+          "market": "sz",
+          "name": "创业板ETF易方达"
+        },
+        {
+          "code": "159948",
+          "market": "sz",
+          "name": "创业板ETF南方"
+        },
+        {
+          "code": "159952",
+          "market": "sz",
+          "name": "创业板ETF广发"
+        },
+        {
+          "code": "159956",
+          "market": "sz",
+          "name": "创业板ETF建信"
+        },
+        {
+          "code": "159957",
+          "market": "sz",
+          "name": "创业板ETF华夏"
+        },
+        {
+          "code": "159958",
+          "market": "sz",
+          "name": "创业板ETF工银"
+        },
+        {
+          "code": "159964",
+          "market": "sz",
+          "name": "创业板ETF平安"
+        },
+        {
+          "code": "159971",
+          "market": "sz",
+          "name": "创业板ETF富国"
+        },
+        {
+          "code": "159977",
+          "market": "sz",
+          "name": "创业板ETF天弘"
+        }
+      ],
+      "_universe说明": "全量跟踪创业板指(399006)的场内ETF共17只(均在深交所,含2只增强型),funds为前台展示的5只代表;合计线按universe全量求和;含真实大额申购跳变(非份额折算,不复权)"
     },
     {
       "key": "kechuang",
