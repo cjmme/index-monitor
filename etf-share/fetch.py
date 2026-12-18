@@ -40,10 +40,17 @@ SZSE_URL = "https://fund.szse.cn/api/report/ShowReport/data"
 
 
 def all_codes():
+    """所有需抓份额的 ETF 代码 = funds(展示用) ∪ universe(合计用)。
+
+    universe 为板块的全量成分 ETF（用于合计线），funds 为前台展示的代表。
+    两者去重合并后统一抓取，确保合计线数据完整。
+    """
     out = {}
     for g in CONF["groups"]:
         for f in g["funds"]:
             out[f["code"]] = f["market"]
+        for u in g.get("universe", []):
+            out[u["code"]] = u["market"]
     return out
 
 
@@ -172,12 +179,19 @@ def fetch_szse_snapshot(retries=2):
     return {}, None
 
 
-def fetch_szse_history(code, retries=2):
+def fetch_szse_history(code, start=None, end=None, retries=4):
     """深交所基金规模历史(官方): CATALOGID=fund_jjgm, txtDm=6位代码。
-    返回 {date: 份额(份)}。接口只保留最近约 11 个交易日(实测), 单位万份 → ×10000。
-    失败返回 {}。这是深市 ETF 每日份额的唯一免费官方源。"""
+
+    关键: 必须传 txtStart/txtEnd 才能取到长历史（不传默认只返回最近约11个交易日）。
+    接口对单次跨度有限制（>6个月实测返回0），因此按自然季度分段由调用方循环。
+    返回 {date: 份额(份)}，单位万份 → ×10000。失败返回 {}。
+    """
     params = {"SHOWTYPE": "JSON", "CATALOGID": "fund_jjgm", "TABKEY": "tab1",
               "loading": "first", "txtDm": code, "random": "0.5"}
+    if start:
+        params["txtStart"] = start
+    if end:
+        params["txtEnd"] = end
     h = {**UA, "Referer": "https://fund.szse.cn/marketdata/fundslist/index.html"}
     for attempt in range(retries):
         try:
@@ -199,8 +213,31 @@ def fetch_szse_history(code, retries=2):
             return out
         except Exception:
             if attempt + 1 < retries:
-                time.sleep(1.5)
+                time.sleep(1.5 * (attempt + 1))
     return {}
+
+
+def quarter_ranges(start_year=2023, start_month=11):
+    """生成从 start_year-start_month 到本季度的自然季度 (qs, qe) 列表。"""
+    import calendar
+    ranges = []
+    y, m = start_year, start_month
+    today = dt.date.today()
+    while (y, m) <= (today.year, today.month):
+        qm = ((m - 1) // 3) * 3 + 1
+        qs = f"{y}-{qm:02d}-01"
+        em = qm + 2
+        ey = y
+        if em > 12:
+            em -= 12
+            ey += 1
+        qe = f"{ey}-{em:02d}-{calendar.monthrange(ey, em)[1]:02d}"
+        ranges.append((qs, qe))
+        m += 3
+        if m > 12:
+            m -= 12
+            y += 1
+    return ranges
 
 
 def fetch_tencent_shares(codes, retries=2):
@@ -270,22 +307,28 @@ def main():
     # (2023-12-25 → 2024-01-02), 属于设计缺陷, 已废弃。
     # --days 现在只用于 --rebuild 时决定抓取范围, 不再裁剪已有数据。
 
-    # 深市: 优先深交所 fund_jjgm 每日历史(逐日累积, 与沪市同模式);
-    # 失败再退到深交所当前快照; 最后才用腾讯字段[72]当日兜底。
+    # 深市: 深交所 fund_jjgm 历史(官方, 按季度分段 txtStart/txtEnd 取长历史)。
+    # 必须传日期范围才能拿到全历史; 不传只有最近约11个交易日。
+    # 增量模式只抓本季度(补最新), rebuild 抓全部季度。
     if sz_codes:
         sse_dates = sorted({d for c in sh_codes for d in shares.get(c, {})})
         key_today = sse_dates[-1] if sse_dates else dt.date.today().isoformat()
+        ranges = quarter_ranges()
+        if not args.rebuild:
+            ranges = ranges[-1:]  # 日常只补本季度
         hist_ok = 0
         for c in sz_codes:
-            hist = fetch_szse_history(c)
-            if hist:
-                # 增量 merge 进已落盘(旧数据不动), 不再按滑动窗口裁剪
-                for d, v in hist.items():
-                    shares[c][d] = v
+            got = {}
+            for qs, qe in ranges:
+                seg = fetch_szse_history(c, qs, qe)
+                for d, v in seg.items():
+                    got[d] = v
+            if got:
+                shares.setdefault(c, {}).update(got)  # 增量 merge, 旧数据不动
                 hist_ok += 1
         if hist_ok:
             print(f"深市历史(深交所fund_jjgm): {hist_ok}/{len(sz_codes)} 只, "
-                  f"逐日累积中(接口仅存最近约11个交易日)")
+                  f"本轮抓 {len(ranges)} 个季度段")
         else:
             snap, sdate = fetch_szse_snapshot()
             if snap:

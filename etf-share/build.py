@@ -49,6 +49,37 @@ def load_shares():
 SHARES = load_shares()
 
 
+def apply_adjustments(shares):
+    """份额折算复权：对发生份额合并/拆分的 ETF，把折算日之前的份额乘以比例，
+    使其与折算后口径可比（类比股票前复权）。
+    - 事件表来自 config.json 的 adjustments: [{code, date, ratio, note}]
+    - ratio = 折算后/折算前（如 510310 份额合并 0.49977589）。
+    - 同一 ETF 多次折算：按日期从晚到早，逐段累乘（早于某次折算的份额需乘该次及之后所有比例）。
+    - 直接原地修改 shares[code][date]（单位：份）。
+    """
+    events = CONF.get("adjustments", [])
+    if not events:
+        return
+    by_code = {}
+    for ev in events:
+        by_code.setdefault(ev["code"], []).append(ev)
+    for code, evs in by_code.items():
+        if code not in shares:
+            continue
+        # 从晚到早排序
+        evs = sorted(evs, key=lambda e: e["date"], reverse=True)
+        for d in list(shares[code]):
+            f = 1.0
+            for ev in evs:
+                if d < ev["date"]:  # 折算日之前的份额需要调整
+                    f *= float(ev["ratio"])
+            if f != 1.0:
+                shares[code][d] = round(shares[code][d] * f, 4)
+
+
+apply_adjustments(SHARES)
+
+
 def load_quarter():
     """读 data/quarterly/*.csv → {code: {date: 份额(份)}}（季度末总份额）。"""
     out = {}
@@ -151,40 +182,75 @@ def resample(pts, gran):
 
 
 def build_totals(blocks, series):
-    """板块合计线：板块内全部 ETF 按日期对齐求和，从「共同齐全日」归一到 1。
-    - 共同齐全日 = 板块内所有 ETF 都有份额数据的第一天，避免纳入 ETF 数量变化造成虚假跳升。
+    """板块合计线：板块内相关 ETF 按日期对齐求和，从「基准齐全日」归一到 1。
+
+    两种篮子口径（config 里配了 universe 才启用第二种）：
+      1) 仅 funds（默认，其他板块）：共同齐全日 = 所有展示 ETF 都有数据的第一天，
+         避免纳入数量变化造成虚假跳升。
+      2) universe（全量，如沪深300 30只）：方案A——
+         - 基准篮子 = 数据天数达到板块最大天数 80% 的长历史 ETF（如沪市23只）；
+         - 起点 = 基准篮子全部齐全的第一天（保留 2023 起的长历史）；
+         - 每个日期的合计 = 当天「所有有数据的 universe ETF」之和，
+           深市短历史 ETF 在数据齐备后自动并入尾部，口径前后略有差异但趋势连续。
     - 返回 {key: {gran: [[date, norm, actual_yi], ...], '_dashed': bool}}
       norm=归一值(右轴), actual_yi=当日实际合计亿份(tooltip 用)。
-    - 创业板(有季度CSV)在 day/week/month 把季度点并入各只序列后再对齐求和，
-      合计线同样用虚线跨缺口相连（规则与单只线一致）。
+    - 创业板(有季度CSV)在 day/week/month 把季度点并入各只序列后再对齐求和。
     """
     totals = {}
     for b in blocks:
         funds = [f["code"] for f in b["funds"]]
-        has_q = any(c in QUARTER for c in funds)
+        universe = b.get("universe_codes") or funds  # 全量篮子（若有）否则退回 funds
+        use_universe = bool(b.get("universe_codes"))
+        has_q = any(c in QUARTER for c in universe)
+        # 基准篮子: 全量模式下取长历史 ETF 定起点；否则用全部
+        if use_universe:
+            lens = {c: len(series.get(c, {}).get("day", [])) for c in universe}
+            maxlen = max(lens.values()) if lens else 0
+            core = ([c for c in universe if lens[c] >= maxlen * 0.8]
+                    if maxlen else universe)
+        else:
+            core = universe
         per = {}
         for gran in ("day", "week", "month", "quarter"):
             maps = []
-            for c in funds:
+            for c in universe:
                 m = {d: v for d, v in series.get(c, {}).get(gran, [])}
                 if gran != "quarter" and c in QUARTER:
                     for d, v in series.get(c, {}).get("quarter", []):
                         if d not in m:
                             m[d] = v  # 季度历史采样点补齐早期
-                maps.append(m)
-            maps = [m for m in maps if m]
+                maps.append((c, m))
+            maps = [(c, m) for c, m in maps if m]
             if not maps:
                 per[gran] = []
                 continue
-            common = set(maps[0])
-            for m in maps[1:]:
-                common &= set(m)  # 只保留所有 ETF 都齐全的日期
-            common = sorted(common)
-            if not common:
-                per[gran] = []
-                continue
-            sums = [(d, round(sum(m[d] for m in maps), 4)) for d in common]
-            base = sums[0][1]
+            if use_universe:
+                # 起点 = 基准篮子全部齐全的第一天
+                core_maps = [m for c, m in maps if c in core]
+                if not core_maps:
+                    per[gran] = []
+                    continue
+                common = set(core_maps[0])
+                for m in core_maps[1:]:
+                    common &= set(m)
+                start = min(common) if common else None
+                if not start:
+                    per[gran] = []
+                    continue
+                # 合计 = 当天所有有数据的 ETF 之和（深市到位后自动并入）
+                all_dates = sorted({d for c, m in maps for d in m if d >= start})
+                sums = [(d, round(sum(m[d] for c, m in maps if d in m), 4))
+                        for d in all_dates]
+            else:
+                common = set(maps[0][1])
+                for c, m in maps[1:]:
+                    common &= set(m)
+                common = sorted(common)
+                if not common:
+                    per[gran] = []
+                    continue
+                sums = [(d, round(sum(m[d] for c, m in maps), 4)) for d in common]
+            base = sums[0][1] if sums else 0
             per[gran] = ([[d, round(v / base, 4), v] for d, v in sums]
                          if base and base > 0 else [])
         per["_dashed"] = has_q
@@ -193,10 +259,14 @@ def build_totals(blocks, series):
 
 
 def build():
-    codes = []
+    codes = []  # 需读份额序列的全部代码 = funds ∪ universe（合计线用）
     for g in CONF["groups"]:
         for f in g["funds"]:
-            codes.append(f["code"])
+            if f["code"] not in codes:
+                codes.append(f["code"])
+        for u in g.get("universe", []):
+            if u["code"] not in codes:
+                codes.append(u["code"])
     close = fetch_close(codes)
 
     # 所有可用交易日(并集, 排序)
@@ -273,6 +343,8 @@ def build():
             "key": g["key"], "name": g["name"], "color": g["color"],
             "cards": cards, "funds": funds,
             "index_list": idx_list,
+            "universe_codes": [u["code"] for u in g.get("universe", [])],
+            "universe_size": len(g.get("universe", [])) or len(funds),
         })
 
     totals = build_totals(blocks, series)
@@ -355,7 +427,9 @@ def render(blocks, series, last_date, index_series=None, index_meta=None, totals
             f'<section class="block" data-block="{b["key"]}" style="border-top:5px solid {b["color"]}">'
             f'<div class="bhead" style="background:{b["color"]}">'
             f'<span class="bname">{b["name"]}</span>'
-            f'<span class="bmeta">{len(b["funds"])} 只 · {last_date}</span>'
+            f'<span class="bmeta">'
+            f'{("合计基于 " + str(b.get("universe_size") or len(b["funds"])) + " 只 · 展示 " + str(len(b["funds"])) + " 只") if b.get("universe_codes") else (str(len(b["funds"])) + " 只")}'
+            f' · {last_date}</span>'
             f'{idx_toggle}{switcher}</div>'
             f'<div class="cards">{"".join(cards_html)}</div>'
             f'<div class="panel"><div class="ptitle">总份额变化曲线（全部）'
@@ -366,6 +440,15 @@ def render(blocks, series, last_date, index_series=None, index_meta=None, totals
 
     body = "".join(parts)
 
+    # 折算复权说明（仅当配置了 adjustments 时显示）
+    adj_notes = CONF.get("adjustments", [])
+    adj_note_html = ""
+    if adj_notes:
+        detail = "；".join(
+            f'{a["code"]} {a["date"]} 比例{a["ratio"]}' for a in adj_notes)
+        adj_note_html = (f'<div class="adjnote">份额口径：已对发生份额合并/拆分的 ETF 做复权'
+                         f'（折算日前的份额按比例调整，使曲线连续可比）；涉及 {detail}。</div>')
+
     return f"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ETF份额追踪 · {last_date}</title>
@@ -374,7 +457,8 @@ def render(blocks, series, last_date, index_series=None, index_meta=None, totals
 *{{box-sizing:border-box;margin:0;padding:0}}
 body{{background:#f5f6f8;color:#222;font-family:'SF Mono',Consolas,'Microsoft YaHei',sans-serif;padding:16px;max-width:1500px;margin:0 auto}}
 h1{{font-size:20px;text-align:center;color:#111;margin-bottom:4px}}
-.sub{{text-align:center;color:#888;font-size:12px;margin-bottom:18px}}
+.sub{{text-align:center;color:#888;font-size:12px;margin-bottom:6px}}
+.adjnote{{text-align:center;color:#a08040;font-size:11px;margin-bottom:16px;line-height:1.5}}
 .block{{background:#fff;border-radius:8px;margin-bottom:22px;overflow:hidden;box-shadow:0 1px 4px #0001}}
 .bhead{{padding:9px 14px;color:#fff;display:flex;align-items:center;gap:12px}}
 .bname{{font-size:15px;font-weight:bold}}
@@ -409,6 +493,7 @@ h1{{font-size:20px;text-align:center;color:#111;margin-bottom:4px}}
 </style></head><body>
 <h1>ETF 份额追踪</h1>
 <div class="sub">沪深交易所 · 基金规模（清算后数据）　|　数据更新：{last_date}</div>
+{adj_note_html}
 {body}
 <script>
 var DATA = {payload};

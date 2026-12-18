@@ -1,35 +1,240 @@
 {
-  "_说明": "ETF份额追踪品种配置。6 类宽基 ETF，每类 5 只。code=6位基金代码，market=sh(上交所)/sz(深交所)，name=图中简称。份额历史由 fetch.py 逐日抓取落盘到 data/shares/{code}.csv（每只一个文件，date,shares 两列）。indices=该板块可叠加的基准价格指数数组(code/name/source)，由 fetch_index.py 落盘到 data/index/{index.code}.csv，build.py 归一化后叠加在总图右轴、各自可开关；同一品种多只ETF共用一条指数，多品种则各配一条。",
+  "_说明": "ETF份额追踪品种配置。6 类宽基 ETF，每类 5 只展示(funds)；沪深300组额外含 universe=全量30只用于合计线。code=6位基金代码，market=sh(上交所)/sz(深交所)，name=图中简称。份额历史由 fetch.py 逐日抓取落盘到 data/shares/{code}.csv（每只一个文件，date,shares 两列）。indices=该板块可叠加的基准价格指数数组(code/name/source)，由 fetch_index.py 落盘到 data/index/{index.code}.csv，build.py 归一化后叠加在总图右轴、各自可开关；同一品种多只ETF共用一条指数，多品种则各配一条。",
   "history_days": 765,
+  "adjustments": [
+    {"code": "510310", "date": "2024-09-20", "ratio": 0.49977589, "note": "易方达沪深300ETF基金份额合并，比例来自上交所公告"}
+  ],
+  "_adjustments说明": "份额折算复权：折算日之前的份额 × ratio，使其与折算后口径可比。支持同一ETF多次折算（按日期从晚到早依次累乘）。目前仅510310在2024-09-20做过份额合并。",
   "groups": [
     {
       "key": "hs300",
       "name": "沪深300 ETF",
       "color": "#c0392b",
       "indices": [
-        {"code": "000300", "name": "沪深300", "source": "csindex"}
+        {
+          "code": "000300",
+          "name": "沪深300",
+          "source": "csindex"
+        }
       ],
       "funds": [
-        {"code": "510300", "market": "sh", "name": "沪深300ETF华泰柏瑞"},
-        {"code": "510310", "market": "sh", "name": "沪深300ETF易方达"},
-        {"code": "510330", "market": "sh", "name": "沪深300ETF华夏"},
-        {"code": "510360", "market": "sh", "name": "沪深300ETF广发"},
-        {"code": "515330", "market": "sh", "name": "沪深300ETF天弘"}
-      ]
+        {
+          "code": "510300",
+          "market": "sh",
+          "name": "沪深300ETF华泰柏瑞"
+        },
+        {
+          "code": "510310",
+          "market": "sh",
+          "name": "沪深300ETF易方达"
+        },
+        {
+          "code": "510330",
+          "market": "sh",
+          "name": "沪深300ETF华夏"
+        },
+        {
+          "code": "510360",
+          "market": "sh",
+          "name": "沪深300ETF广发"
+        },
+        {
+          "code": "515330",
+          "market": "sh",
+          "name": "沪深300ETF天弘"
+        }
+      ],
+      "universe": [
+        {
+          "code": "510300",
+          "market": "sh",
+          "name": "沪深300ETF华泰柏瑞"
+        },
+        {
+          "code": "510310",
+          "market": "sh",
+          "name": "沪深300ETF易方达"
+        },
+        {
+          "code": "510320",
+          "market": "sh",
+          "name": "沪深300ETF中金"
+        },
+        {
+          "code": "510330",
+          "market": "sh",
+          "name": "沪深300ETF华夏"
+        },
+        {
+          "code": "510350",
+          "market": "sh",
+          "name": "沪深300ETF工银"
+        },
+        {
+          "code": "510360",
+          "market": "sh",
+          "name": "沪深300ETF广发"
+        },
+        {
+          "code": "510370",
+          "market": "sh",
+          "name": "沪深300ETF兴业"
+        },
+        {
+          "code": "510380",
+          "market": "sh",
+          "name": "沪深300ETF国寿"
+        },
+        {
+          "code": "510390",
+          "market": "sh",
+          "name": "沪深300ETF平安"
+        },
+        {
+          "code": "515130",
+          "market": "sh",
+          "name": "沪深300ETF博时"
+        },
+        {
+          "code": "515310",
+          "market": "sh",
+          "name": "沪深300ETF汇添富"
+        },
+        {
+          "code": "515330",
+          "market": "sh",
+          "name": "沪深300ETF天弘"
+        },
+        {
+          "code": "515350",
+          "market": "sh",
+          "name": "沪深300ETF民生加银"
+        },
+        {
+          "code": "515360",
+          "market": "sh",
+          "name": "沪深300ETF方正富邦"
+        },
+        {
+          "code": "515380",
+          "market": "sh",
+          "name": "沪深300ETF泰康"
+        },
+        {
+          "code": "515390",
+          "market": "sh",
+          "name": "沪深300ETF华安"
+        },
+        {
+          "code": "515660",
+          "market": "sh",
+          "name": "沪深300ETF国联安"
+        },
+        {
+          "code": "561000",
+          "market": "sh",
+          "name": "沪深300增强ETF华安"
+        },
+        {
+          "code": "561300",
+          "market": "sh",
+          "name": "沪深300增强ETF国泰"
+        },
+        {
+          "code": "561930",
+          "market": "sh",
+          "name": "沪深300ETF招商"
+        },
+        {
+          "code": "561990",
+          "market": "sh",
+          "name": "沪深300增强ETF招商"
+        },
+        {
+          "code": "562070",
+          "market": "sh",
+          "name": "沪深300指增ETF华宝"
+        },
+        {
+          "code": "563520",
+          "market": "sh",
+          "name": "沪深300ETF永赢"
+        },
+        {
+          "code": "159238",
+          "market": "sz",
+          "name": "沪深300增强ETF景顺"
+        },
+        {
+          "code": "159393",
+          "market": "sz",
+          "name": "沪深300ETF万家"
+        },
+        {
+          "code": "159330",
+          "market": "sz",
+          "name": "沪深300ETF东财"
+        },
+        {
+          "code": "159300",
+          "market": "sz",
+          "name": "沪深300ETF富国"
+        },
+        {
+          "code": "159673",
+          "market": "sz",
+          "name": "沪深300ETF鹏华"
+        },
+        {
+          "code": "159925",
+          "market": "sz",
+          "name": "沪深300ETF南方"
+        },
+        {
+          "code": "159919",
+          "market": "sz",
+          "name": "沪深300ETF嘉实"
+        }
+      ],
+      "_universe说明": "全量跟踪沪深300(000300/399300)的场内ETF共30只；funds为前台展示的5只代表；合计线按universe全量求和"
     },
     {
       "key": "zz500",
       "name": "中证500 ETF",
       "color": "#2980b9",
       "indices": [
-        {"code": "000905", "name": "中证500", "source": "csindex"}
+        {
+          "code": "000905",
+          "name": "中证500",
+          "source": "csindex"
+        }
       ],
       "funds": [
-        {"code": "510500", "market": "sh", "name": "中证500ETF南方"},
-        {"code": "510510", "market": "sh", "name": "中证500ETF广发"},
-        {"code": "510580", "market": "sh", "name": "中证500ETF易方达"},
-        {"code": "512500", "market": "sh", "name": "中证500ETF华夏"},
-        {"code": "512510", "market": "sh", "name": "中证500ETF华泰柏瑞"}
+        {
+          "code": "510500",
+          "market": "sh",
+          "name": "中证500ETF南方"
+        },
+        {
+          "code": "510510",
+          "market": "sh",
+          "name": "中证500ETF广发"
+        },
+        {
+          "code": "510580",
+          "market": "sh",
+          "name": "中证500ETF易方达"
+        },
+        {
+          "code": "512500",
+          "market": "sh",
+          "name": "中证500ETF华夏"
+        },
+        {
+          "code": "512510",
+          "market": "sh",
+          "name": "中证500ETF华泰柏瑞"
+        }
       ]
     },
     {
@@ -37,16 +242,48 @@
       "name": "红利 ETF",
       "color": "#922b21",
       "indices": [
-        {"code": "000015", "name": "上证红利", "source": "csindex"},
-        {"code": "000922", "name": "中证红利", "source": "csindex"},
-        {"code": "H30269", "name": "中证红利低波", "source": "csindex"}
+        {
+          "code": "000015",
+          "name": "上证红利",
+          "source": "csindex"
+        },
+        {
+          "code": "000922",
+          "name": "中证红利",
+          "source": "csindex"
+        },
+        {
+          "code": "H30269",
+          "name": "中证红利低波",
+          "source": "csindex"
+        }
       ],
       "funds": [
-        {"code": "510880", "market": "sh", "name": "红利ETF华泰柏瑞"},
-        {"code": "512890", "market": "sh", "name": "红利低波ETF华泰柏瑞"},
-        {"code": "515180", "market": "sh", "name": "红利ETF易方达"},
-        {"code": "515450", "market": "sh", "name": "红利低波ETF南方"},
-        {"code": "563020", "market": "sh", "name": "红利低波ETF易方达"}
+        {
+          "code": "510880",
+          "market": "sh",
+          "name": "红利ETF华泰柏瑞"
+        },
+        {
+          "code": "512890",
+          "market": "sh",
+          "name": "红利低波ETF华泰柏瑞"
+        },
+        {
+          "code": "515180",
+          "market": "sh",
+          "name": "红利ETF易方达"
+        },
+        {
+          "code": "515450",
+          "market": "sh",
+          "name": "红利低波ETF南方"
+        },
+        {
+          "code": "563020",
+          "market": "sh",
+          "name": "红利低波ETF易方达"
+        }
       ]
     },
     {
@@ -54,14 +291,38 @@
       "name": "创业板 ETF",
       "color": "#8e44ad",
       "indices": [
-        {"code": "399006", "name": "创业板指", "source": "cnindex"}
+        {
+          "code": "399006",
+          "name": "创业板指",
+          "source": "cnindex"
+        }
       ],
       "funds": [
-        {"code": "159915", "market": "sz", "name": "创业板ETF易方达"},
-        {"code": "159948", "market": "sz", "name": "创业板ETF南方"},
-        {"code": "159952", "market": "sz", "name": "创业板ETF广发"},
-        {"code": "159908", "market": "sz", "name": "创业板ETF博时"},
-        {"code": "159957", "market": "sz", "name": "创业板ETF华夏"}
+        {
+          "code": "159915",
+          "market": "sz",
+          "name": "创业板ETF易方达"
+        },
+        {
+          "code": "159948",
+          "market": "sz",
+          "name": "创业板ETF南方"
+        },
+        {
+          "code": "159952",
+          "market": "sz",
+          "name": "创业板ETF广发"
+        },
+        {
+          "code": "159908",
+          "market": "sz",
+          "name": "创业板ETF博时"
+        },
+        {
+          "code": "159957",
+          "market": "sz",
+          "name": "创业板ETF华夏"
+        }
       ]
     },
     {
@@ -69,17 +330,53 @@
       "name": "科创板 ETF",
       "color": "#16a085",
       "indices": [
-        {"code": "000688", "name": "科创50", "source": "csindex"},
-        {"code": "000685", "name": "科创芯片", "source": "csindex"},
-        {"code": "950125", "name": "科创半导体材料设备", "source": "csindex"},
-        {"code": "000698", "name": "科创100", "source": "csindex"}
+        {
+          "code": "000688",
+          "name": "科创50",
+          "source": "csindex"
+        },
+        {
+          "code": "000685",
+          "name": "科创芯片",
+          "source": "csindex"
+        },
+        {
+          "code": "950125",
+          "name": "科创半导体材料设备",
+          "source": "csindex"
+        },
+        {
+          "code": "000698",
+          "name": "科创100",
+          "source": "csindex"
+        }
       ],
       "funds": [
-        {"code": "588000", "market": "sh", "name": "科创50ETF华夏"},
-        {"code": "588080", "market": "sh", "name": "科创板50ETF易方达"},
-        {"code": "588170", "market": "sh", "name": "科创半导体ETF华夏"},
-        {"code": "588200", "market": "sh", "name": "科创芯片ETF嘉实"},
-        {"code": "588220", "market": "sh", "name": "科创100ETF博时"}
+        {
+          "code": "588000",
+          "market": "sh",
+          "name": "科创50ETF华夏"
+        },
+        {
+          "code": "588080",
+          "market": "sh",
+          "name": "科创板50ETF易方达"
+        },
+        {
+          "code": "588170",
+          "market": "sh",
+          "name": "科创半导体ETF华夏"
+        },
+        {
+          "code": "588200",
+          "market": "sh",
+          "name": "科创芯片ETF嘉实"
+        },
+        {
+          "code": "588220",
+          "market": "sh",
+          "name": "科创100ETF博时"
+        }
       ]
     },
     {
@@ -87,17 +384,53 @@
       "name": "有色 ETF",
       "color": "#d35400",
       "indices": [
-        {"code": "000819", "name": "申万有色", "source": "csindex"},
-        {"code": "931892", "name": "有色矿业", "source": "csindex"},
-        {"code": "000811", "name": "细分有色", "source": "csindex"},
-        {"code": "H11059", "name": "工业有色", "source": "csindex"}
+        {
+          "code": "000819",
+          "name": "申万有色",
+          "source": "csindex"
+        },
+        {
+          "code": "931892",
+          "name": "有色矿业",
+          "source": "csindex"
+        },
+        {
+          "code": "000811",
+          "name": "细分有色",
+          "source": "csindex"
+        },
+        {
+          "code": "H11059",
+          "name": "工业有色",
+          "source": "csindex"
+        }
       ],
       "funds": [
-        {"code": "512400", "market": "sh", "name": "有色金属ETF南方"},
-        {"code": "512940", "market": "sh", "name": "有色ETF国泰"},
-        {"code": "516650", "market": "sh", "name": "有色金属ETF华宝"},
-        {"code": "560290", "market": "sh", "name": "有色ETF景顺长城"},
-        {"code": "560860", "market": "sh", "name": "工业有色ETF万家"}
+        {
+          "code": "512400",
+          "market": "sh",
+          "name": "有色金属ETF南方"
+        },
+        {
+          "code": "512940",
+          "market": "sh",
+          "name": "有色ETF国泰"
+        },
+        {
+          "code": "516650",
+          "market": "sh",
+          "name": "有色金属ETF华宝"
+        },
+        {
+          "code": "560290",
+          "market": "sh",
+          "name": "有色ETF景顺长城"
+        },
+        {
+          "code": "560860",
+          "market": "sh",
+          "name": "工业有色ETF万家"
+        }
       ]
     }
   ]
