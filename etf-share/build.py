@@ -364,27 +364,110 @@ def build():
 
     totals = build_totals(blocks, series)
 
-    # 板块状态判定(近20交易日): 主指数涨跌 × 全量合计份额增减 → 四象限观察标签。
-    # 指数用主指数(block.index_list[0]), 份额用全量合计线 day 归一序列。
-    STATUS_N = 20
+    # ===== 板块状态判定(v2) =====
+    # 两个独立指标:
+    #   指标A 增减份幅度 = 实际份额变化率(主指标, 决定四象限分类与震荡判定)
+    #   指标B 历史异常度 = 历史百分位(主) + Robust Z-score(补充), 仅描述罕见程度, 不参与分类
+    # 三周期: 5日短期观察 / 20日主判断 / 60日中期确认
+    import statistics as _st
+
+    def _chg(seq, n):
+        if len(seq) < n + 1:
+            return None
+        b = seq[-1 - n][1]
+        return (seq[-1][1] / b - 1) * 100 if b else None
+
+    def _roll(vals, n):
+        """序列末尾 N 窗口变化率列表(近500点≈2年)"""
+        out = []
+        for i in range(n, len(vals)):
+            b = vals[i - n][1]
+            if b:
+                out.append((vals[i][1] / b - 1) * 100)
+        return out[-500:] if len(out) > 500 else out
+
+    def _robust_z(cur, vals):
+        med = _st.median(vals)
+        mad = _st.median([abs(v - med) for v in vals])
+        sigma = 1.4826 * mad  # MAD→标准差的一致估计
+        return (cur - med) / sigma if sigma else 0.0
+
+    OSC_IDX = 2.0   # 震荡: 指数20日绝对幅度 <2%
+    OSC_SH = 3.0    # 震荡: 份额20日绝对幅度 <3%
     for b in blocks:
         k = b["key"]
         st = {"label": None, "idx_chg": None, "share_chg": None, "hot": False,
-              "start": None, "end": None}
+              "start": None, "end": None, "periods": {}, "anom": None,
+              "signal": "", "signal_detail": ""}
         il = b.get("index_list") or []
         iseq = index_series.get(il[0]["code"], {}).get("day", []) if il else []
         tseq = totals.get(k, {}).get("day", [])
-        if len(iseq) >= STATUS_N + 1 and len(tseq) >= STATUS_N + 1:
-            # 按日期对齐取截止 last_date 的最近 N 交易日(两者都用各自序列末尾 N+1 点)
-            ix_chg = (iseq[-1][1] / iseq[-1 - STATUS_N][1] - 1) * 100 if iseq[-1 - STATUS_N][1] else None
-            sh_chg = (tseq[-1][1] / tseq[-1 - STATUS_N][1] - 1) * 100 if tseq[-1 - STATUS_N][1] else None
-            if ix_chg is not None and sh_chg is not None:
-                up, inc = ix_chg >= 0, sh_chg >= 0
-                label = {(True, True): "上涨增份", (False, True): "逆势增份",
-                         (True, False): "上涨减份", (False, False): "下跌减份"}[(up, inc)]
-                st = {"label": label, "idx_chg": round(ix_chg, 2),
-                      "share_chg": round(sh_chg, 2), "hot": (label == "逆势增份"),
-                      "start": tseq[-1 - STATUS_N][0], "end": tseq[-1][0]}
+        if len(iseq) >= 61 and len(tseq) >= 61:
+            periods = {}
+            for n in (5, 20, 60):
+                # 每周期各自的起止日(份额序列为准, 份额是主指标)
+                periods[n] = {"idx": _chg(iseq, n), "share": _chg(tseq, n),
+                              "start": tseq[-1 - n][0], "end": tseq[-1][0]}
+            st["periods"] = periods
+            i20, s20 = periods[20]["idx"], periods[20]["share"]
+            s5, s60 = periods[5]["share"], periods[60]["share"]
+            st["idx_chg"], st["share_chg"] = i20, s20
+            st["start"], st["end"] = tseq[-21][0], tseq[-1][0]
+
+            # 震荡判定: 只看实际幅度(不看Z)
+            if abs(i20) < OSC_IDX and abs(s20) < OSC_SH:
+                st["label"] = "震荡"
+                st["hot"] = False
+            else:
+                up, inc = i20 >= 0, s20 >= 0
+                st["label"] = {(True, True): "上涨增份", (False, True): "逆势增份",
+                               (True, False): "上涨减份", (False, False): "下跌减份"}[(up, inc)]
+                st["hot"] = (st["label"] == "逆势增份")
+
+            # 历史异常度: 份额20日变化的历史百分位(主) + Robust Z(补充)
+            sv = _roll(tseq, 20)
+            if sv and s20 is not None:
+                pct = sum(1 for v in sv if v <= s20) / len(sv) * 100
+                rz = _robust_z(s20, sv)
+                # 分方向强度: 当前值在"同方向"历史样本中的分位(越猛越高)
+                # 增份样本=sv中>0, 减份样本=sv中<0取绝对值; 当前方向有值, 反向记None
+                pos = [v for v in sv if v > 0]
+                neg = [abs(v) for v in sv if v < 0]
+                if s20 is not None and s20 > 0 and pos:
+                    ipos = round(sum(1 for v in pos if v <= s20) / len(pos) * 100)
+                else:
+                    ipos = None
+                if s20 is not None and s20 < 0 and neg:
+                    ineg = round(sum(1 for v in neg if v <= abs(s20)) / len(neg) * 100)
+                else:
+                    ineg = None
+                st["anom"] = {"pct": round(pct), "rz": round(rz, 2),
+                              "samples": len(sv),
+                              "ipos": ipos, "ineg": ineg}
+
+            # 组合信号(三周期协同)
+            sig, detail = "", ""
+            if st["label"] != "震荡":
+                if i20 < 0 and s20 > 0:  # 逆势增份
+                    if s60 is not None and s60 > 0:
+                        sig = "逆势申购信号强"
+                        detail = "20日逆势增份 + 60日持续增份，中期资金趋势确认"
+                    else:
+                        sig = "或为短期变化"
+                        detail = "20日逆势增份，但60日仍减份，尚未形成中期趋势"
+                elif i20 > 0 and s20 < 0:  # 上涨减份
+                    sig = "上涨兑现"
+                    detail = "指数上行伴随份额流出，或为获利了结"
+                elif i20 < 0 and s20 < 0:  # 下跌减份
+                    sig = "量价齐跌"
+                    detail = "指数与份额同步回落，资金撤离"
+                else:  # 上涨增份
+                    sig = "量价齐升"
+                    detail = "指数上行伴随份额流入，趋势健康"
+                # 5日拐点提示
+                if s5 is not None and s20 is not None and (s5 > 0) != (s20 > 0):
+                    detail += "；5日份额方向已反转，提示短期拐点"
+            st["signal"], st["signal_detail"] = sig, detail
         b["status"] = st
 
     return render(blocks, series, last_date, index_series, index_meta, totals)
@@ -412,42 +495,90 @@ def render(blocks, series, last_date, index_series=None, index_meta=None, totals
     for b in blocks:
         cards_html = []
         for c in b["cards"]:
-            up = (c["delta"] or 0) >= 0
-            cls = "up" if up else "down"
-            color_cls = "red" if up else "green"
             shares_s = fmt_share(c["shares"] * 1e8) if c["shares"] is not None else "—"
-            delta_s = fmt_delta((c["delta"] or 0) * 1e8) if c["delta"] is not None else "—"
-            pct_s = f"{c['pct']:+.2f}%" if c["pct"] is not None else "—"
-            if c["inflow"] is not None:
-                flow_word = "流入" if c["inflow"] >= 0 else "流出"
-                inflow_s = f'当日{flow_word} {abs(c["inflow"]):,.2f} 亿元'
-            else:
-                inflow_s = "当日流入 —"
+            # 弱化: 单只ETF卡片不再突出(灰字、小字、无红绿边), 让状态卡片/总份额成为焦点
             cards_html.append(
-                f'<div class="card {color_cls}">'
+                f'<div class="card">'
                 f'<div class="cname">{c["name"]} · {c["code"]}</div>'
                 f'<div class="cval">{shares_s}<span class="unit"> 亿份</span></div>'
                 f'</div>')
-        # 板块状态卡片(近20交易日四象限): 放在5只ETF卡片之前
+        # 板块状态卡片(v2): 三周期判断 + 异常度 + 组合信号
         status_html = ''
         st = b.get("status") or {}
         if st.get("label"):
-            sc = {"上涨增份": "#c0392b", "逆势增份": "#8e44ad",
-                  "上涨减份": "#d68910", "下跌减份": "#2ecc71"}[st["label"]]
+            sc = {"上涨增份": "#c0392b", "逆势增份": "#8e44ad", "上涨减份": "#d68910",
+                  "下跌减份": "#2ecc71", "震荡": "#95a5a6"}[st["label"]]
             hot = " hot" if st.get("hot") else ""
             star = '<span class="ststar">★</span> ' if st.get("hot") else ''
-            icls = "up" if st["idx_chg"] >= 0 else "down"
-            scls = "up" if st["share_chg"] >= 0 else "down"
             date_range = (f'近20日 {st["start"]} ~ {st["end"]}'
                           if st.get("start") and st.get("end") else "近20日")
+
+            def pct_span(v):
+                if v is None:
+                    return '<b>—</b>'
+                cls = "up" if v >= 0 else "down"
+                return f'<b class="{cls}">{v:+.2f}%</b>'
+
+            periods = st.get("periods") or {}
+            p5, p20, p60 = periods.get(5, {}), periods.get(20, {}), periods.get(60, {})
+            anom = st.get("anom") or {}
+            anom_html = ''
+            intense_html = ''
+            if anom and anom.get("pct") is not None:
+                p = anom["pct"]
+                if p >= 80:
+                    atxt, acls = f'份额近2年高位 P{p} ⚠', 'ahi'
+                elif p <= 20:
+                    atxt, acls = f'份额近2年低位 P{p}', 'alo'
+                else:
+                    atxt, acls = f'份额常态 P{p}', 'amid'
+                anom_html = (f'<span class="st-anom {acls}" title="近2年历史百分位；'
+                             f'Robust Z={anom.get("rz")}">{atxt}</span>')
+
+                # 强度标签: 只显示当前方向(有值)的那一个, 反向不渲染, 避免"—"歧义
+                def intense_tag(label, val):
+                    if val is None:
+                        return ''
+                    if val >= 80:
+                        word, cls, ico = '很猛', 'i4', '🔥'
+                    elif val >= 60:
+                        word, cls, ico = '偏猛', 'i3', ''
+                    elif val >= 40:
+                        word, cls, ico = '一般', 'i2', ''
+                    elif val >= 20:
+                        word, cls, ico = '温和', 'i1', ''
+                    else:
+                        word, cls, ico = '很弱', 'i0', ''
+                    return f'<span class="st-intense {cls}" title="近2年{label}样本中共{anom.get("samples")}个样本, 排前{100-val}%">{ico}{label}{word} P{val}</span>'
+                intense_html = (intense_tag('增份', anom.get('ipos'))
+                                + intense_tag('减份', anom.get('ineg')))
+
+            def cell(title, note, d, show_idx=True):
+                inner = ''
+                if show_idx:
+                    inner += f'<span class="sc-r">指数 {pct_span(d.get("idx"))}</span>'
+                inner += f'<span class="sc-r">份额 {pct_span(d.get("share"))}</span>'
+                dr = (f'{d.get("start")} ~ {d.get("end")}'
+                      if d.get("start") and d.get("end") else '')
+                date_html = f'<span class="sc-date">{dr}</span>' if dr else ''
+                return (f'<div class="sc-cell"><div class="sc-h"><b>{title}</b> · {note}</div>'
+                        f'{inner}{date_html}</div>')
+
+            cells = (cell("5日", "短期观察", p5)
+                     + cell("20日", "主判断", p20)
+                     + cell("60日", "中期确认", p60, show_idx=False))
+            sig_html = ''
+            if st.get("signal"):
+                sig_html = (f'<div class="st-signal"><b>📌 {st["signal"]}</b>'
+                            f'<span class="st-sigdetail">{st.get("signal_detail", "")}</span></div>')
+            foot_html = ('<div class="st-foot">份额异常度 = 当前20日份额变化在近2年每个交易日20日变化率中的历史排位，'
+                         'P≥80 为高位⚠ / P≤20 为低位 / 中间为常态；强度 = 当前变化在同方向样本中的排位，越靠前越猛。</div>')
             status_html = (
                 f'<div class="status-card{hot}" style="--sc:{sc}">'
-                f'<div class="st-left"><span class="st-badge">{star}{st["label"]}</span>'
-                f'<span class="st-sub">{date_range} · 指数×份额</span></div>'
-                f'<div class="st-right">'
-                f'<span class="st-metric">指数 <b class="{icls}">{st["idx_chg"]:+.2f}%</b></span>'
-                f'<span class="st-metric">份额 <b class="{scls}">{st["share_chg"]:+.2f}%</b></span>'
-                f'</div></div>')
+                f'<div class="st-top"><span class="st-badge">{star}{st["label"]}</span>'
+                f'{anom_html}{intense_html}</div>'
+                f'<div class="sc-grid">{cells}</div>'
+                f'{sig_html}{foot_html}</div>')
         # 日/周/月 切换按钮(每个板块一组)
         switcher = (
             f'<span class="gran" data-gran-for="{b["key"]}">'
@@ -520,23 +651,41 @@ h1{{font-size:20px;text-align:center;color:#111;margin-bottom:4px}}
 .gran{{margin-left:14px;display:inline-flex;background:#0003;border-radius:6px;padding:2px;gap:2px}}
 .gbtn{{background:transparent;color:#fff;border:0;border-radius:4px;padding:3px 11px;font-size:11px;cursor:pointer;font-family:inherit;opacity:.75}}
 .gbtn:hover{{opacity:1}} .gbtn.active{{background:#fff;color:#222;opacity:1;font-weight:bold}}
-.status-card{{margin:14px 14px 0;padding:11px 14px;border:1px solid var(--sc);border-left:4px solid var(--sc);border-radius:7px;background:#fff;display:flex;align-items:center;justify-content:space-between;gap:12px}}
-.status-card.hot{{box-shadow:0 0 0 1px var(--sc),0 0 11px rgba(142,68,173,.18)}}
-.st-left{{display:flex;align-items:center;gap:12px;flex-wrap:wrap}}
-.st-badge{{font-size:13px;font-weight:bold;color:#fff;background:var(--sc);border-radius:14px;padding:3px 12px;white-space:nowrap}}
+.status-card{{margin:14px 14px 0;padding:12px 14px;border:1px solid var(--sc);border-left:5px solid var(--sc);border-radius:8px;background:linear-gradient(180deg,#fff 0%,#fafafa 100%)}}
+.status-card.hot{{box-shadow:0 0 0 1px var(--sc),0 0 13px rgba(142,68,173,.20)}}
+.st-top{{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}}
+.st-badge{{font-size:15px;font-weight:bold;color:#fff;background:var(--sc);border-radius:14px;padding:4px 14px;white-space:nowrap}}
 .ststar{{color:#ffe08a}}
-.st-sub{{font-size:10px;color:#999}}
-.st-right{{display:flex;gap:18px;white-space:nowrap}}
-.st-metric{{font-size:12px;color:#666}}
-.st-metric b{{font-size:14px;margin-left:3px}}
-@media(max-width:900px){{.status-card{{flex-direction:column;align-items:flex-start}}}}
-.cards{{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;padding:14px}}
-.card{{border:1px solid #e0e0e0;border-radius:7px;padding:10px 11px;background:#fafbfc}}
-.card.red{{border-left:3px solid #d64545}} .card.green{{border-left:3px solid #2e9e5b}}
-.cname{{font-size:11px;color:#555;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.st-date{{font-size:10px;color:#999;margin-left:auto}}
+.st-anom{{font-size:11px;font-weight:bold;border-radius:11px;padding:3px 10px;white-space:nowrap;cursor:help}}
+.st-anom.ahi{{background:#fff0e6;color:#c0392b;border:1px solid #e8a06a}}
+.st-anom.alo{{background:#eaf4fb;color:#2471a3;border:1px solid #85c1e9}}
+.st-anom.amid{{background:#f2f2f2;color:#888;border:1px solid #ddd}}
+.st-intense{{font-size:11px;font-weight:bold;border-radius:11px;padding:3px 9px;white-space:nowrap;cursor:help}}
+.st-intense.i4{{background:#fdecea;color:#c0392b;border:1px solid #e8a0a0}}
+.st-intense.i3{{background:#fef0e5;color:#d35400;border:1px solid #e8b48a}}
+.st-intense.i2{{background:#f2f2f2;color:#7f8c8d;border:1px solid #ddd}}
+.st-intense.i1{{background:#eaf4fb;color:#2471a3;border:1px solid #85c1e9}}
+.st-intense.i0{{background:#f4f4f4;color:#aaa;border:1px solid #e0e0e0}}
+.st-intense.idle{{background:#fafafa;color:#c0c0c0;border:1px dashed #ddd;font-weight:normal}}
+.st-foot{{font-size:10px;color:#a0a0a0;line-height:1.6;margin-top:9px;padding-top:7px;border-top:1px dotted #e5e5e5}}
+.sc-grid{{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}}
+.sc-cell{{border:1px solid #e8e8e8;border-radius:7px;padding:8px 11px;background:#fff}}
+.sc-h{{font-size:11px;color:#888;margin-bottom:5px}}
+.sc-h b{{font-size:13px;color:#333}}
+.sc-r{{font-size:12px;color:#555;display:block;margin:2px 0}}
+.sc-r b{{font-size:14px;margin-left:3px}}
+.sc-date{{display:block;font-size:10px;color:#aaa;margin-top:5px;padding-top:4px;border-top:1px dashed #eee}}
+.st-signal{{margin-top:10px;background:#f3eaf8;border-left:3px solid var(--sc);padding:7px 11px;border-radius:5px;font-size:12px}}
+.st-signal b{{color:var(--sc)}}
+.st-sigdetail{{color:#666;margin-left:8px;font-size:11px}}
+@media(max-width:900px){{.sc-grid{{grid-template-columns:1fr}}.st-date{{margin-left:0}}}}
+.cards{{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;padding:14px}}
+.card{{border:1px solid #ececec;border-radius:6px;padding:7px 9px;background:#fafbfc;opacity:.62}}
+.cname{{font-size:10px;color:#888;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
 .cstart{{font-size:10px;color:#b8860b;margin-top:4px;line-height:1.3}}
-.cval{{font-size:19px;font-weight:bold;color:#111;margin:5px 0 2px}}
-.unit{{font-size:11px;color:#888;font-weight:normal}}
+.cval{{font-size:14px;font-weight:bold;color:#666;margin:4px 0 0}}
+.unit{{font-size:10px;color:#aaa;font-weight:normal}}
 .cdelta,.cinflow{{font-size:11px}}
 .up{{color:#d64545}} .down{{color:#2e9e5b}}
 .panel{{margin:0 14px 14px;border:1px solid #eee;border-radius:7px;padding:10px 12px}}
