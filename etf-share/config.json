@@ -397,53 +397,121 @@
       "_universe说明": "全量跟踪中证500(000905/399905)的场内ETF共29只；funds为前台展示的5只代表；合计线按universe全量求和"
     },
     {
-      "key": "hongli",
-      "name": "红利 ETF",
-      "color": "#922b21",
+      "key": "zz1000",
+      "name": "中证1000 ETF",
+      "color": "#8e44ad",
       "indices": [
         {
-          "code": "000015",
-          "name": "上证红利",
-          "source": "csindex"
-        },
-        {
-          "code": "000922",
-          "name": "中证红利",
-          "source": "csindex"
-        },
-        {
-          "code": "H30269",
-          "name": "中证红利低波",
+          "code": "000852",
+          "name": "中证1000",
           "source": "csindex"
         }
       ],
       "funds": [
         {
-          "code": "510880",
+          "code": "512100",
           "market": "sh",
-          "name": "红利ETF华泰柏瑞"
+          "name": "中证1000ETF南方"
         },
         {
-          "code": "512890",
+          "code": "560010",
           "market": "sh",
-          "name": "红利低波ETF华泰柏瑞"
+          "name": "中证1000ETF广发"
         },
         {
-          "code": "515180",
-          "market": "sh",
-          "name": "红利ETF易方达"
+          "code": "159845",
+          "market": "sz",
+          "name": "中证1000ETF华夏"
         },
         {
-          "code": "515450",
-          "market": "sh",
-          "name": "红利低波ETF南方"
+          "code": "159633",
+          "market": "sz",
+          "name": "中证1000ETF易方达"
         },
         {
-          "code": "563020",
-          "market": "sh",
-          "name": "红利低波ETF易方达"
+          "code": "159629",
+          "market": "sz",
+          "name": "中证1000ETF富国"
         }
-      ]
+      ],
+      "universe": [
+        {
+          "code": "512100",
+          "market": "sh",
+          "name": "中证1000ETF南方"
+        },
+        {
+          "code": "516300",
+          "market": "sh",
+          "name": "中证1000ETF"
+        },
+        {
+          "code": "560010",
+          "market": "sh",
+          "name": "中证1000ETF广发"
+        },
+        {
+          "code": "560110",
+          "market": "sh",
+          "name": "中证1000ETF"
+        },
+        {
+          "code": "560590",
+          "market": "sh",
+          "name": "中证1000ETF鹏华"
+        },
+        {
+          "code": "561280",
+          "market": "sh",
+          "name": "中证1000增强ETF"
+        },
+        {
+          "code": "561590",
+          "market": "sh",
+          "name": "中证1000增强ETF"
+        },
+        {
+          "code": "561780",
+          "market": "sh",
+          "name": "中证1000指增ETF"
+        },
+        {
+          "code": "159629",
+          "market": "sz",
+          "name": "中证1000ETF富国"
+        },
+        {
+          "code": "159633",
+          "market": "sz",
+          "name": "中证1000ETF易方达"
+        },
+        {
+          "code": "159677",
+          "market": "sz",
+          "name": "中证1000增强ETF银华"
+        },
+        {
+          "code": "159679",
+          "market": "sz",
+          "name": "中证1000增强ETF国泰"
+        },
+        {
+          "code": "159680",
+          "market": "sz",
+          "name": "中证1000增强ETF招商"
+        },
+        {
+          "code": "159685",
+          "market": "sz",
+          "name": "1000增强ETF天弘"
+        },
+        {
+          "code": "159845",
+          "market": "sz",
+          "name": "中证1000ETF华夏"
+        }
+      ],
+      "_universe说明": "全量跟踪中证1000(000852)的场内ETF共15只；funds为前台展示的5只代表；合计线按universe全量求和"
     },
     {
       "key": "cyb",
@@ -623,6 +691,55 @@
           "code": "588220",
           "market": "sh",
           "name": "科创100ETF博时"
+        }
+      ]
+    },
+    {
+      "key": "hongli",
+      "name": "红利 ETF",
+      "color": "#922b21",
+      "indices": [
+        {
+          "code": "000015",
+          "name": "上证红利",
+          "source": "csindex"
+        },
+        {
+          "code": "000922",
+          "name": "中证红利",
+          "source": "csindex"
+        },
+        {
+          "code": "H30269",
+          "name": "中证红利低波",
+          "source": "csindex"
+        }
+      ],
+      "funds": [
+        {
+          "code": "510880",
+          "market": "sh",
+          "name": "红利ETF华泰柏瑞"
+        },
+        {
+          "code": "512890",
+          "market": "sh",
+          "name": "红利低波ETF华泰柏瑞"
+        },
+        {
+          "code": "515180",
+          "market": "sh",
+          "name": "红利ETF易方达"
+        },
+        {
+          "code": "515450",
+          "market": "sh",
+          "name": "红利低波ETF南方"
+        },
+        {
+          "code": "563020",
+          "market": "sh",
+          "name": "红利低波ETF易方达"
         }
       ]
     },

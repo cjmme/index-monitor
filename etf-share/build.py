@@ -278,12 +278,12 @@ def build():
     if not all_dates:
         raise SystemExit("无份额数据, 请先运行 fetch.py")
     # 全局起点: 沪市ETF最早日期(2023-11-24), 是各板块展示线的共同起点。
-    # 深市接口历史更长(2023-10起), 创业板展示线会显示到10月; 仅对创业板展示线
-    # 单独裁到该起点以与其他板块一致, 不动 all_dates/合计线(避免core篮子阈值漂移)。
+    # 深市接口历史更长(2023-10起), 创业板/中证1000展示线会显示到10月; 仅对这些板块
+    # 展示线单独裁到该起点以与其他板块一致, 不动 all_dates/合计线(避免core篮子阈值漂移)。
     sh_dates = [d for c in SHARES if c.startswith(("5", "6")) for d in SHARES[c]]
     global_start = min(sh_dates) if sh_dates else (all_dates[0] if all_dates else None)
-    cyb_fund_codes = {f["code"] for g in CONF["groups"] if g["key"] == "cyb"
-                      for f in g.get("funds", [])}
+    aligned_fund_codes = {f["code"] for g in CONF["groups"] if g["key"] in ("cyb", "zz1000")
+                          for f in g.get("funds", [])}
     last_date = all_dates[-1]
 
     # 组装 JS 数据: {code: {gran: [[date, 亿份], ...]}}
@@ -292,9 +292,9 @@ def build():
     for c in codes:
         daily = [[d, round(SHARES[c][d] / 1e8, 4)]
                  for d in all_dates if d in SHARES.get(c, {})]
-        # 创业板展示线起点对齐: 深市数据可追到2023-10, 裁到沪市共同起点2023-11-24,
+        # 展示线起点对齐: 深市数据可追到2023-10, 裁到沪市共同起点2023-11-24,
         # 与其他板块展示线口径一致(数据本身保留, 仅前端展示裁剪)。
-        if c in cyb_fund_codes and global_start:
+        if c in aligned_fund_codes and global_start:
             daily = [p for p in daily if p[0] >= global_start]
         # 季度: 有季度CSV(创业板5只)直接用; 其余从日线resample出季末点
         if c in QUARTER:
