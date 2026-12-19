@@ -97,7 +97,11 @@ def load_quarter():
     return out
 
 
-QUARTER = load_quarter()
+# 季度CSV(天天基金, 2011年起)曾用于给创业板5只展示ETF补早期历史, 并用虚线拼接季度+日线。
+# 现该5只已全部补齐日频份额(2023-10起, 777个交易日), 季度拼接不再需要:
+# 它会让2023-10之前只剩稀疏季度点且强制虚线, 与"统一纯日频实线"口径不符, 故停用。
+# 保留 load_quarter() 与 data/quarterly/ 备查, 未来若需恢复改回 load_quarter() 即可。
+QUARTER = {}  # 曾为 load_quarter(); 创业板已全量日频, 停用季度拼接
 
 
 def load_index():
@@ -273,6 +277,13 @@ def build():
     all_dates = sorted({d for c in SHARES for d in SHARES[c]})
     if not all_dates:
         raise SystemExit("无份额数据, 请先运行 fetch.py")
+    # 全局起点: 沪市ETF最早日期(2023-11-24), 是各板块展示线的共同起点。
+    # 深市接口历史更长(2023-10起), 创业板展示线会显示到10月; 仅对创业板展示线
+    # 单独裁到该起点以与其他板块一致, 不动 all_dates/合计线(避免core篮子阈值漂移)。
+    sh_dates = [d for c in SHARES if c.startswith(("5", "6")) for d in SHARES[c]]
+    global_start = min(sh_dates) if sh_dates else (all_dates[0] if all_dates else None)
+    cyb_fund_codes = {f["code"] for g in CONF["groups"] if g["key"] == "cyb"
+                      for f in g.get("funds", [])}
     last_date = all_dates[-1]
 
     # 组装 JS 数据: {code: {gran: [[date, 亿份], ...]}}
@@ -281,6 +292,10 @@ def build():
     for c in codes:
         daily = [[d, round(SHARES[c][d] / 1e8, 4)]
                  for d in all_dates if d in SHARES.get(c, {})]
+        # 创业板展示线起点对齐: 深市数据可追到2023-10, 裁到沪市共同起点2023-11-24,
+        # 与其他板块展示线口径一致(数据本身保留, 仅前端展示裁剪)。
+        if c in cyb_fund_codes and global_start:
+            daily = [p for p in daily if p[0] >= global_start]
         # 季度: 有季度CSV(创业板5只)直接用; 其余从日线resample出季末点
         if c in QUARTER:
             quarter = [[d, round(v / 1e8, 4)] for d, v in sorted(QUARTER[c].items())]
@@ -384,15 +399,13 @@ def render(blocks, series, last_date, index_series=None, index_meta=None, totals
                 inflow_s = f'当日{flow_word} {abs(c["inflow"]):,.2f} 亿元'
             else:
                 inflow_s = "当日流入 —"
-            start_hint = (f'<div class="cstart">数据起于 {c["start"]}（上市较晚）</div>'
-                          if c.get("late") and c.get("start") else '')
             cards_html.append(
                 f'<div class="card {color_cls}">'
                 f'<div class="cname">{c["name"]} · {c["code"]}</div>'
                 f'<div class="cval">{shares_s}<span class="unit"> 亿份</span></div>'
                 f'<div class="cdelta {cls}">{delta_s} 亿份 ({pct_s})</div>'
                 f'<div class="cinflow {cls}">{inflow_s}</div>'
-                f'{start_hint}</div>')
+                f'</div>')
         # 每只 ETF 的明细图容器(用户要求: 不只一只, 5 只都画)
         details = []
         for f in b["funds"]:
