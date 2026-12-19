@@ -363,6 +363,30 @@ def build():
         })
 
     totals = build_totals(blocks, series)
+
+    # 板块状态判定(近20交易日): 主指数涨跌 × 全量合计份额增减 → 四象限观察标签。
+    # 指数用主指数(block.index_list[0]), 份额用全量合计线 day 归一序列。
+    STATUS_N = 20
+    for b in blocks:
+        k = b["key"]
+        st = {"label": None, "idx_chg": None, "share_chg": None, "hot": False,
+              "start": None, "end": None}
+        il = b.get("index_list") or []
+        iseq = index_series.get(il[0]["code"], {}).get("day", []) if il else []
+        tseq = totals.get(k, {}).get("day", [])
+        if len(iseq) >= STATUS_N + 1 and len(tseq) >= STATUS_N + 1:
+            # 按日期对齐取截止 last_date 的最近 N 交易日(两者都用各自序列末尾 N+1 点)
+            ix_chg = (iseq[-1][1] / iseq[-1 - STATUS_N][1] - 1) * 100 if iseq[-1 - STATUS_N][1] else None
+            sh_chg = (tseq[-1][1] / tseq[-1 - STATUS_N][1] - 1) * 100 if tseq[-1 - STATUS_N][1] else None
+            if ix_chg is not None and sh_chg is not None:
+                up, inc = ix_chg >= 0, sh_chg >= 0
+                label = {(True, True): "上涨增份", (False, True): "逆势增份",
+                         (True, False): "上涨减份", (False, False): "下跌减份"}[(up, inc)]
+                st = {"label": label, "idx_chg": round(ix_chg, 2),
+                      "share_chg": round(sh_chg, 2), "hot": (label == "逆势增份"),
+                      "start": tseq[-1 - STATUS_N][0], "end": tseq[-1][0]}
+        b["status"] = st
+
     return render(blocks, series, last_date, index_series, index_meta, totals)
 
 
@@ -403,19 +427,27 @@ def render(blocks, series, last_date, index_series=None, index_meta=None, totals
                 f'<div class="card {color_cls}">'
                 f'<div class="cname">{c["name"]} · {c["code"]}</div>'
                 f'<div class="cval">{shares_s}<span class="unit"> 亿份</span></div>'
-                f'<div class="cdelta {cls}">{delta_s} 亿份 ({pct_s})</div>'
-                f'<div class="cinflow {cls}">{inflow_s}</div>'
                 f'</div>')
-        # 每只 ETF 的明细图容器(用户要求: 不只一只, 5 只都画)
-        details = []
-        for f in b["funds"]:
-            details.append(
-                f'<div class="detail-pair">'
-                f'<div class="detail"><div class="dtitle">每<span class="g-unit">日</span>份额变化量 — {f["name"]}</div>'
-                f'<div class="chart" id="dd_{b["key"]}_{f["code"]}"></div></div>'
-                f'<div class="detail"><div class="dtitle">近10<span class="g-unit">日</span>份额变化 — {f["name"]}</div>'
-                f'<div class="chart" id="d10_{b["key"]}_{f["code"]}"></div></div>'
-                f'</div>')
+        # 板块状态卡片(近20交易日四象限): 放在5只ETF卡片之前
+        status_html = ''
+        st = b.get("status") or {}
+        if st.get("label"):
+            sc = {"上涨增份": "#c0392b", "逆势增份": "#8e44ad",
+                  "上涨减份": "#d68910", "下跌减份": "#2ecc71"}[st["label"]]
+            hot = " hot" if st.get("hot") else ""
+            star = '<span class="ststar">★</span> ' if st.get("hot") else ''
+            icls = "up" if st["idx_chg"] >= 0 else "down"
+            scls = "up" if st["share_chg"] >= 0 else "down"
+            date_range = (f'近20日 {st["start"]} ~ {st["end"]}'
+                          if st.get("start") and st.get("end") else "近20日")
+            status_html = (
+                f'<div class="status-card{hot}" style="--sc:{sc}">'
+                f'<div class="st-left"><span class="st-badge">{star}{st["label"]}</span>'
+                f'<span class="st-sub">{date_range} · 指数×份额</span></div>'
+                f'<div class="st-right">'
+                f'<span class="st-metric">指数 <b class="{icls}">{st["idx_chg"]:+.2f}%</b></span>'
+                f'<span class="st-metric">份额 <b class="{scls}">{st["share_chg"]:+.2f}%</b></span>'
+                f'</div></div>')
         # 日/周/月 切换按钮(每个板块一组)
         switcher = (
             f'<span class="gran" data-gran-for="{b["key"]}">'
@@ -426,12 +458,13 @@ def render(blocks, series, last_date, index_series=None, index_meta=None, totals
             f'</span>')
         idx_toggle = ''
         if b.get("index_list"):
-            # 多个指数独立勾选, 默认全不勾选; 放在 details 里做下拉菜单
+            # 多个指数独立勾选, 主指数(第一个)默认勾选; 放在 details 里做下拉菜单
             opts = ''.join(
                 f'<label class="idxopt"><input type="checkbox" class="idxchk" '
-                f'data-block="{b["key"]}" data-code="{sp["code"]}" value="{sp["code"]}">'
+                f'data-block="{b["key"]}" data-code="{sp["code"]}" value="{sp["code"]}"'
+                f'{" checked" if i == 0 else ""}>'
                 f'{sp["name"]}</label>'
-                for sp in b["index_list"])
+                for i, sp in enumerate(b["index_list"]))
             idx_toggle = (
                 f'<details class="idxmenu"><summary class="idxtoggle">叠加指数 ▾</summary>'
                 f'<div class="idxpop"><div class="idxpop-t">基准指数（右轴，起点=1）</div>'
@@ -444,11 +477,11 @@ def render(blocks, series, last_date, index_series=None, index_meta=None, totals
             f'{("合计基于 " + str(b.get("universe_size") or len(b["funds"])) + " 只 · 展示 " + str(len(b["funds"])) + " 只") if b.get("universe_codes") else (str(len(b["funds"])) + " 只")}'
             f' · {last_date}</span>'
             f'{idx_toggle}{switcher}</div>'
+            f'{status_html}'
             f'<div class="cards">{"".join(cards_html)}</div>'
             f'<div class="panel"><div class="ptitle">总份额变化曲线（全部）'
             f'<span class="plegend">黑粗线=板块合计（右轴①，起点=1）· 彩虚线=指数（右轴②独立缩放，起点=1）· 细彩线=单只（左轴，亿份）</span></div>'
             f'<div class="chart big" id="total_{b["key"]}"></div></div>'
-            f'{"".join(details)}'
             f'</section>')
 
     body = "".join(parts)
@@ -487,6 +520,16 @@ h1{{font-size:20px;text-align:center;color:#111;margin-bottom:4px}}
 .gran{{margin-left:14px;display:inline-flex;background:#0003;border-radius:6px;padding:2px;gap:2px}}
 .gbtn{{background:transparent;color:#fff;border:0;border-radius:4px;padding:3px 11px;font-size:11px;cursor:pointer;font-family:inherit;opacity:.75}}
 .gbtn:hover{{opacity:1}} .gbtn.active{{background:#fff;color:#222;opacity:1;font-weight:bold}}
+.status-card{{margin:14px 14px 0;padding:11px 14px;border:1px solid var(--sc);border-left:4px solid var(--sc);border-radius:7px;background:#fff;display:flex;align-items:center;justify-content:space-between;gap:12px}}
+.status-card.hot{{box-shadow:0 0 0 1px var(--sc),0 0 11px rgba(142,68,173,.18)}}
+.st-left{{display:flex;align-items:center;gap:12px;flex-wrap:wrap}}
+.st-badge{{font-size:13px;font-weight:bold;color:#fff;background:var(--sc);border-radius:14px;padding:3px 12px;white-space:nowrap}}
+.ststar{{color:#ffe08a}}
+.st-sub{{font-size:10px;color:#999}}
+.st-right{{display:flex;gap:18px;white-space:nowrap}}
+.st-metric{{font-size:12px;color:#666}}
+.st-metric b{{font-size:14px;margin-left:3px}}
+@media(max-width:900px){{.status-card{{flex-direction:column;align-items:flex-start}}}}
 .cards{{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;padding:14px}}
 .card{{border:1px solid #e0e0e0;border-radius:7px;padding:10px 11px;background:#fafbfc}}
 .card.red{{border-left:3px solid #d64545}} .card.green{{border-left:3px solid #2e9e5b}}
@@ -596,7 +639,8 @@ function lineOpt(series, names, gran, idxs, total){{
       }}).join('');
       return head+rows;
     }}}},
-    legend:{{type:'scroll',data:names,top:0,textStyle:{{fontSize:10}}}},
+    legend:{{type:'scroll',data:names,top:0,textStyle:{{fontSize:10}},
+      selected:(function(){{var o={{}};(series||[]).forEach(function(s){{o[s.name]=false}});return o}})()}},
     grid:{{left:45,right:(hasTotal&&hasIdx)?108:(nRight?52:20),top:30,bottom:58}},
     xAxis:{{type:'category',data:dates,axisLabel:{{fontSize:9,rotate:30}}}},
     yAxis:[
@@ -661,45 +705,6 @@ function renderBlock(b, gran){{
     c.setOption(lineOpt(ss,allNames,gran,idxs,total), true);
   }}
 
-  // 每只明细: 周期变化(柱) + 近10周期(面积)
-  b.funds.forEach(function(f){{
-    var all=(DATA.series[f.code]||{{}})[gran]||[];
-    if(all.length<2){{ // 历史不足: 显示提示, 不画空图
-      ['dd_','d10_'].forEach(function(pre){{
-        var x=document.getElementById(pre+b.key+'_'+f.code);
-        if(x) x.innerHTML='<div style="color:#999;font-size:11px;text-align:center;padding-top:70px">历史份额累积中（当前仅当日快照）</div>';
-      }});
-      return;
-    }}
-    var dates=all.map(function(p){{return p[0]}});
-    var vals=all.map(function(p){{return p[1]}});
-    var deltas=vals.map(function(v,i){{return i?+(v-vals[i-1]).toFixed(2):0}});
-    var z=zoomOpt(gran, true);
-    var sp=z.startPct(dates.length);
-    z.arr.forEach(function(dz){{dz.start=sp; dz.end=100}});
-    var dd=document.getElementById('dd_'+b.key+'_'+f.code);
-    if(dd){{
-      var c1=echarts.getInstanceByDom(dd)||echarts.init(dd);
-      c1.setOption({{
-        animation:false, tooltip:{{trigger:'axis'}},grid:{{left:55,right:15,top:15,bottom:58}},
-        xAxis:{{type:'category',data:dates,axisLabel:{{fontSize:8,rotate:30}}}},
-        yAxis:{{type:'value',axisLabel:{{fontSize:9}}}},
-        dataZoom:z.arr,
-        series:[{{type:'bar',data:deltas.map(function(v){{return {{value:v,itemStyle:{{color:v>=0?RED:GREEN}}}}}})}}]
-      }}, true);
-    }}
-    var d10=document.getElementById('d10_'+b.key+'_'+f.code);
-    if(d10){{
-      var c2=echarts.getInstanceByDom(d10)||echarts.init(d10);
-      c2.setOption({{
-        animation:false, tooltip:{{trigger:'axis'}},grid:{{left:55,right:15,top:15,bottom:30}},
-        xAxis:{{type:'category',data:dates.slice(-10),axisLabel:{{fontSize:9,rotate:30}}}},
-        yAxis:{{type:'value',scale:true,axisLabel:{{fontSize:9}}}},
-        series:[{{type:'line',data:vals.slice(-10),smooth:true,showSymbol:true,
-          areaStyle:{{color:b.color+'33'}},lineStyle:{{color:b.color,width:2}},itemStyle:{{color:b.color}}}}]
-      }}, true);
-    }}
-  }});
 }}
 
 // 初次渲染 + 绑定切换按钮
@@ -710,11 +715,6 @@ function safeRender(b, gran){{
 }}
 DATA.blocks.forEach(function(b){{
   safeRender(b, 'day');
-  // 同板块图表联动(缩放一个, 其他同步)
-  var ids=['total_'+b.key];
-  b.funds.forEach(function(f){{ ids.push('dd_'+b.key+'_'+f.code) }});
-  var insts=ids.map(function(id){{var e=document.getElementById(id); return e&&echarts.getInstanceByDom(e)}}).filter(Boolean);
-  if(insts.length>1) echarts.connect(insts);
 }});
 document.querySelectorAll('.gbtn').forEach(function(btn){{
   btn.addEventListener('click', function(){{
