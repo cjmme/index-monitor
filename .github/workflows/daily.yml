@@ -5,10 +5,10 @@ name: daily
 #   STEP2  drawdown/ 回撤监控（--out-file 只产出消息）
 #   STEP2A rally/  历史最大涨幅（state 由 STEP2 一次抓取喂两边生成, 本步只渲染 HTML）
 #   STEP2B trades/ 买卖点图表（增量抓取行情, 生成浅色图表页）
-#   STEP2C etf-share/ ETF份额追踪（上交所官方份额历史 + 腾讯收盘价, 生成份额页）
+#   STEP2C etf-share/ ETF份额追踪（先发现新上市ETF并入清单, 再抓份额/指数, 生成份额页）
 #   STEP2D fed/       Polymarket 美联储利率概率（Gamma API, 失败保留上次快照）
 #   STEP2E fullreturn/ 全收益指数对比（中证/国证全历史, 生成 fullreturn/dashboard.html）
-#   STEP3  数据快照 commit 回本仓库（six-worth/data + drawdown/data + trades/data + etf-share/data + fullreturn/data + fed/data）
+#   STEP3  数据快照 commit 回本仓库（各 data/ + etf-share/config.json 新ETF清单）
 #   STEP4  build_combined.py 合成单页，发布到 index-monitor-pages
 #   STEP5  两块消息合并为一次 Server酱 微信推送
 
@@ -89,9 +89,10 @@ jobs:
       - name: STEP2B 生成买卖点图表
         run: python3 trades/build.py
 
-      # ---- STEP2C: ETF份额追踪（上交所份额历史落盘 + 生成 etf-share/dashboard.html）----
+      # ---- STEP2C: ETF份额追踪（先发现新上市ETF并入清单, 再抓份额/指数, 生成 dashboard）----
       - name: STEP2C 生成ETF份额追踪页
         run: |
+          python3 etf-share/discover.py     # 自动发现新上市宽基ETF -> 写台账 + 追加 config universe
           python3 etf-share/fetch.py
           python3 etf-share/fetch_index.py
           python3 etf-share/build.py
@@ -118,6 +119,8 @@ jobs:
           for d in six-worth/data drawdown/data trades/data etf-share/data fullreturn/data fed/data; do
             [ -d "$d" ] && git add "$d"
           done
+          # discover.py 自动发现的新 ETF 会追加到 config, 必须一并提交持久化
+          [ -f etf-share/config.json ] && git add etf-share/config.json
           if git diff --cached --quiet; then
             echo "数据无变化，跳过提交"
           else

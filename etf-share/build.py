@@ -392,19 +392,34 @@ def build():
     import statistics as _st
 
     def _chg(seq, n):
+        """指数涨跌幅: 归一化序列首尾比(指数不涉及篮子)。"""
         if len(seq) < n + 1:
             return None
         b = seq[-1 - n][1]
         return (seq[-1][1] / b - 1) * 100 if b else None
 
-    def _roll(vals, n):
-        """序列末尾 N 窗口变化率列表(近500点≈2年)"""
+    def _common_chg(codes, d0, d1):
+        """份额变化率(共同篮子): 只取起点日d0与终点日d1都有份额数据的ETF,
+        各自复权份额求和后再比。新上市ETF因d0时点不存在而自动排除,
+        不贡献增长率; 其份额仍保留在合计线(全市场总份额)中。"""
+        s0 = s1 = 0.0
+        cnt = 0
+        for c in codes:
+            m = SHARES.get(c, {})
+            if d0 in m and d1 in m and m[d0] and m[d1]:
+                s0 += m[d0]
+                s1 += m[d1]
+                cnt += 1
+        return (s1 / s0 - 1) * 100 if s0 and cnt else None
+
+    def _roll_common(codes, dates, n):
+        """历史每个时点 n 日共同篮子变化率(近500点≈2年), 与状态判定同口径。"""
         out = []
-        for i in range(n, len(vals)):
-            b = vals[i - n][1]
-            if b:
-                out.append((vals[i][1] / b - 1) * 100)
-        return out[-500:] if len(out) > 500 else out
+        for i in range(n, len(dates)):
+            v = _common_chg(codes, dates[i - n], dates[i])
+            if v is not None:
+                out.append(v)
+        return out[-500:]
 
     def _robust_z(cur, vals):
         med = _st.median(vals)
@@ -423,16 +438,22 @@ def build():
         iseq = index_series.get(il[0]["code"], {}).get("day", []) if il else []
         tseq = totals.get(k, {}).get("day", [])
         if len(iseq) >= 61 and len(tseq) >= 61:
+            # 份额变化率用「共同篮子」: 起止两天都在篮子里的 ETF 才比较,
+            # 新上市 ETF 因起点日不存在而自动排除, 不贡献增长率;
+            # 但合计线(totals)仍按全量份额求和展示, 不受此影响。
+            basket = b.get("universe_codes") or [f["code"] for f in b["funds"]]
+            sh_dates = [p[0] for p in tseq]  # 交易日轴(取合计线日期)
             periods = {}
             for n in (5, 20, 60):
                 # 每周期各自的起止日(份额序列为准, 份额是主指标)
-                periods[n] = {"idx": _chg(iseq, n), "share": _chg(tseq, n),
-                              "start": tseq[-1 - n][0], "end": tseq[-1][0]}
+                d0, d1 = sh_dates[-1 - n], sh_dates[-1]
+                periods[n] = {"idx": _chg(iseq, n), "share": _common_chg(basket, d0, d1),
+                              "start": d0, "end": d1}
             st["periods"] = periods
             i20, s20 = periods[20]["idx"], periods[20]["share"]
             s5, s60 = periods[5]["share"], periods[60]["share"]
             st["idx_chg"], st["share_chg"] = i20, s20
-            st["start"], st["end"] = tseq[-21][0], tseq[-1][0]
+            st["start"], st["end"] = sh_dates[-21], sh_dates[-1]
 
             # 震荡判定: 只看实际幅度(不看Z)
             if abs(i20) < OSC_IDX and abs(s20) < OSC_SH:
@@ -445,7 +466,8 @@ def build():
                 st["hot"] = (st["label"] == "逆势增份")
 
             # 历史异常度: 份额20日变化的历史百分位(主) + Robust Z(补充)
-            sv = _roll(tseq, 20)
+            # 同样用共同篮子口径, 与份额变化率保持一致(新上市 ETF 不进入历史分布)
+            sv = _roll_common(basket, sh_dates, 20)
             if sv and s20 is not None:
                 pct = sum(1 for v in sv if v <= s20) / len(sv) * 100
                 rz = _robust_z(s20, sv)
