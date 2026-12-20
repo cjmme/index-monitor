@@ -662,6 +662,77 @@ def render(blocks, series, last_date, index_series=None, index_meta=None, totals
 
     body = "".join(parts)
 
+    # ===== 顶部宽基概览表: 一眼对比各板块关键指标 =====
+    def ov_pct(v):
+        if v is None:
+            return '<span class="ov-na">—</span>'
+        cls = "up" if v >= 0 else "down"
+        return f'<b class="{cls}">{v:+.2f}%</b>'
+
+    def ov_intensity(anom):
+        # 只显示当前方向有值的那一个(增份/减份), 反向为空
+        for lab, key in (("增份", "ipos"), ("减份", "ineg")):
+            val = anom.get(key)
+            if val is None:
+                continue
+            if val >= 80:   word, cls = '很猛', 'i4'
+            elif val >= 60: word, cls = '偏猛', 'i3'
+            elif val >= 40: word, cls = '一般', 'i2'
+            elif val >= 20: word, cls = '温和', 'i1'
+            else:           word, cls = '很弱', 'i0'
+            return f'<span class="st-intense {cls}">{lab}{word} P{val}</span>'
+        return '<span class="ov-na">—</span>'
+
+    ov_cards = []
+    for b in blocks:
+        # 概览只收录有全量 universe 的宽基板块; 仅有展示用代表 ETF 的板块不列入
+        if not b.get("universe_codes"):
+            continue
+        st = b.get("status") or {}
+        label = st.get("label")
+        if not label:
+            continue
+        sc = {"上涨增份": "#c0392b", "逆势增份": "#8e44ad", "上涨减份": "#d68910",
+              "下跌减份": "#2ecc71", "震荡": "#95a5a6"}[label]
+        star = '★' if st.get("hot") else ''
+        periods = st.get("periods") or {}
+        g5, g20, g60 = (periods.get(5, {}), periods.get(20, {}), periods.get(60, {}))
+        i20 = g20.get("idx")
+        anom = st.get("anom") or {}
+        pc = anom.get("pct")
+        if pc is None:
+            anom_cell = '<span class="ov-na">—</span>'
+        elif pc >= 80:
+            anom_cell = f'<span class="st-anom ahi">高位 P{pc}⚠</span>'
+        elif pc <= 20:
+            anom_cell = f'<span class="st-anom alo">低位 P{pc}</span>'
+        else:
+            anom_cell = f'<span class="st-anom amid">常态 P{pc}</span>'
+        sig = st.get("signal") or ""
+        sig_html = (f'<div class="ov-sig">📌 {sig}</div>') if sig else ''
+        ov_cards.append(
+            f'<div class="ov-card" style="--oc:{sc}">'
+            f'<div class="ovc-head"><span class="ovc-name">{b["name"]}</span>'
+            f'<span class="ovc-badge">{star}{label}</span></div>'
+            f'<div class="ovc-grid">'
+            f'<div class="ovc-cell"><span class="ovc-k">指数20日</span>{ov_pct(i20)}</div>'
+            f'<div class="ovc-cell"><span class="ovc-k">份额5日</span>{ov_pct(g5.get("share"))}</div>'
+            f'<div class="ovc-cell"><span class="ovc-k">份额20日 · 主</span>{ov_pct(g20.get("share"))}</div>'
+            f'<div class="ovc-cell"><span class="ovc-k">份额60日</span>{ov_pct(g60.get("share"))}</div>'
+            f'</div>'
+            f'<div class="ovc-foot">'
+            f'<div class="ovc-tags">{anom_cell}{ov_intensity(anom)}</div>'
+            f'{sig_html}</div>'
+            f'</div>')
+    overview_html = (
+        '<div class="overview">'
+        '<div class="ov-title">宽基概览 · 关键指标一览</div>'
+        '<div class="ov-cards">' + "".join(ov_cards) + '</div>'
+        '<div class="ov-note">份额变化率为共同篮子口径（新上市 ETF 不贡献增长率）；'
+        '异常度 = 当前20日份额变化在近2年历史样本中的排位（P≥80 高位 / P≤20 低位 / 中间常态）；'
+        '强度 = 当前变化在同方向样本中的排位，越靠前越猛。</div>'
+        '</div>')
+
     # 折算复权说明（仅当配置了 adjustments 时显示）
     adj_notes = CONF.get("adjustments", [])
     adj_note_html = ""
@@ -740,10 +811,29 @@ h1{{font-size:20px;text-align:center;color:#111;margin-bottom:4px}}
 .detail-pair{{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 14px 14px}}
 .detail{{border:1px solid #eee;border-radius:7px;padding:10px 12px}}
 @media(max-width:900px){{.cards{{grid-template-columns:repeat(2,1fr)}}.detail-pair{{grid-template-columns:1fr}}}}
+/* 顶部宽基概览卡片 */
+.overview{{background:#fff;border-radius:8px;margin-bottom:22px;padding:14px 16px;box-shadow:0 1px 4px #0001}}
+.ov-title{{font-size:14px;font-weight:bold;color:#222;margin-bottom:11px;padding-left:2px}}
+.ov-cards{{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}}
+.ov-card{{border:1px solid #e6e9ed;border-top:4px solid var(--oc);border-radius:9px;padding:11px 12px;background:#fff;box-shadow:0 1px 3px #0001}}
+.ovc-head{{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:10px}}
+.ovc-name{{font-size:13px;font-weight:bold;color:#222;white-space:nowrap}}
+.ovc-badge{{color:#fff;background:var(--oc);border-radius:11px;padding:3px 9px;font-size:11px;font-weight:bold;white-space:nowrap}}
+.ovc-grid{{display:grid;grid-template-columns:1fr 1fr;gap:7px}}
+.ovc-cell{{background:#f7f8fa;border-radius:6px;padding:6px 8px;font-size:13px}}
+.ovc-k{{display:block;font-size:10px;color:#999;margin-bottom:2px}}
+.ovc-foot{{margin-top:9px;padding-top:8px;border-top:1px dotted #e5e5e5}}
+.ovc-tags{{display:flex;flex-wrap:wrap;gap:6px}}
+.ov-sig{{color:#555;font-size:11px;line-height:1.4;margin-top:7px;background:#faf7fc;border-left:2px solid var(--oc);border-radius:4px;padding:5px 8px}}
+.ov-na{{color:#bbb}}
+.ov-note{{font-size:10px;color:#a0a0a0;margin-top:11px;line-height:1.6;padding-top:8px;border-top:1px dotted #e5e5e5}}
+@media(max-width:1100px){{.ov-cards{{grid-template-columns:repeat(2,1fr)}}}}
+@media(max-width:620px){{.ov-cards{{grid-template-columns:1fr}}}}
 </style></head><body>
 <h1>ETF 份额追踪</h1>
 <div class="sub">沪深交易所 · 基金规模（清算后数据）　|　数据更新：{last_date}</div>
 {adj_note_html}
+{overview_html}
 {body}
 <script>
 var DATA = {payload};
