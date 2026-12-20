@@ -333,6 +333,25 @@ def build():
             }
             index_meta[code] = {"name": spec.get("name", code), "code": code}
 
+    # 新上市/新并入 ETF 标记: 份额数据首次日期 > 2023-11-24, 同日多只合并为一个点
+    def new_listing_points(g):
+        uni = g.get("universe") or g.get("funds") or []
+        by = {}
+        for u in uni:
+            c = u["code"]
+            sh = SHARES.get(c, {})
+            if not sh:
+                continue
+            first = min(sh)
+            if first <= "2023-11-24":
+                continue
+            by.setdefault(first, []).append({
+                "code": c, "name": u.get("name", c),
+                "date": first, "shares": round(sh[first] / 1e8, 2),
+            })
+        return [{"date": d, "funds": sorted(by[d], key=lambda x: x["code"])}
+                for d in sorted(by)]
+
     blocks = []
     for g in CONF["groups"]:
         funds = g["funds"]
@@ -360,6 +379,7 @@ def build():
             "index_list": idx_list,
             "universe_codes": [u["code"] for u in g.get("universe", [])],
             "universe_size": len(g.get("universe", [])) or len(funds),
+            "new_listings": new_listing_points(g),
         })
 
     totals = build_totals(blocks, series)
@@ -731,13 +751,15 @@ function zoomOpt(gran, withSlider){{
 
 var IDX_COLORS=['#1565c0','#6a1b9a','#00838f','#c62828','#ef6c00','#3949ab'];
 var TOTAL_COLOR='#111';  // 板块合计线: 黑色加粗, 与彩色指数区分
-function lineOpt(series, names, gran, idxs, total){{
+function lineOpt(series, names, gran, idxs, total, marks){{
   var z=zoomOpt(gran, true);
   // 日期并集做统一横轴: 数据起点晚的品种在早期为 null(不连线), 而不是按索引错位左对齐
   var dset={{}};
   series.forEach(function(s){{ (s.data||[]).forEach(function(p){{ dset[p[0]]=1 }}) }});
   (idxs||[]).forEach(function(ix){{ (ix.data||[]).forEach(function(p){{ dset[p[0]]=1 }}) }});
   if(total && total.map){{ Object.keys(total.map).forEach(function(d){{dset[d]=1}}) }}
+  // 新上市标记日期也纳入横轴(若合计线该粒度无此点, 后面散点会取该日或紧邻日)
+  (marks||[]).forEach(function(mk){{ if(mk.date) dset[mk.date]=1 }})
   var dates=Object.keys(dset).sort();
   var byDate=series.map(function(s){{
     var m={{}};
@@ -759,6 +781,25 @@ function lineOpt(series, names, gran, idxs, total){{
       lineStyle:{{width:3,color:TOTAL_COLOR,opacity:.92,type:total.dashed?'dashed':'solid'}},
       itemStyle:{{color:TOTAL_COLOR}}}});
   }}
+  // 新上市/新并入 ETF 标记点: 落在合计线(右轴①)上, 橙色圆点; 同日多只合并为一点
+  if(marks && marks.length){{
+    var tm0=total && total.map ? total.map : null;
+    var mkData=dates.filter(function(d){{ return marks.some(function(mk){{return mk.date===d}}) }})
+      .map(function(d){{
+        var mk=marks.filter(function(x){{return x.date===d}})[0];
+        var y=tm0 && tm0[d] ? tm0[d][0] : (function(){{ // 合计线该粒度无此日: 取紧邻的下一个合计点
+          var ks=Object.keys(tm0||{{}}).sort();
+          for(var i=0;i<ks.length;i++){{ if(ks[i]>=d) return tm0[ks[i]][0] }}
+          return null;
+        }})();
+        return {{value:[d, y], mk:mk}};
+      }}).filter(function(p){{return p.value[1]!==null}});
+    if(mkData.length){{
+      byDate.push({{name:'__新上市', type:'scatter', yAxisIndex:hasTotal?1:0, z:8,
+        symbolSize:9, data:mkData,
+        itemStyle:{{color:'#e67e22',borderColor:'#fff',borderWidth:1.2}}}});
+    }}
+  }}
   // 叠加板块基准指数(右轴②, 独立缩放, 归一化起点=1.0); 每条指数独立颜色
   (idxs||[]).forEach(function(ix,ii){{
     var im={{}}; (ix.data||[]).forEach(function(p){{ im[p[0]]=p[1] }});
@@ -777,8 +818,17 @@ function lineOpt(series, names, gran, idxs, total){{
       if(!ps||!ps.length) return '';
       var head='<div style="font-size:11px;color:#666;margin-bottom:3px">'+ps[0].axisValue+'</div>';
       var rows=ps.map(function(p){{
+        // 新上市标记散点: 显示该日合并入篮的 ETF 列表
+        if(p.seriesName==='__新上市' && p.data && p.data.mk){{
+          var mk=p.data.mk;
+          var lis=mk.funds.map(function(f){{
+            return '<div style="padding-left:10px;line-height:1.5">· '+f.code+' '+f.name+'（'+f.shares+'亿份）</div>';
+          }}).join('');
+          return '<div style="color:#e67e22;font-weight:bold">▲ '+mk.funds.length+' 只新上市并入</div>'+lis;
+        }}
         var val=p.value;  // 合计线的数值(ECharts 会展平到 .value)
         if(val===null||val===undefined) return '';
+        if(Array.isArray(val)) return '';  // 散点已单独处理, 不重复显示
         var extra='';
         // 合计线的实际亿份挂在 p.data.real 上(p.value 只是归一化值)
         if(p.data && typeof p.data==='object' && p.data.real!=null)
@@ -851,7 +901,7 @@ function renderBlock(b, gran){{
     var allNames=ss.map(function(s){{return s.name}})
       .concat(total?[total.name]:[])
       .concat(idxs.map(function(ix){{return ix.name+'（右轴②=1）'}}));
-    c.setOption(lineOpt(ss,allNames,gran,idxs,total), true);
+    c.setOption(lineOpt(ss,allNames,gran,idxs,total,b.new_listings||[]), true);
   }}
 
 }}
