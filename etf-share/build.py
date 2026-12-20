@@ -413,9 +413,12 @@ def build():
         return (s1 / s0 - 1) * 100 if s0 and cnt else None
 
     def _roll_common(codes, dates, n):
-        """历史每个时点 n 日共同篮子变化率(近500点≈2年), 与状态判定同口径。"""
+        """历史每个时点 n 日共同篮子变化率(近500个有效样本≈2年), 与状态判定同口径。
+        口径: 当前值 s20 只作被比较对象, 不进入历史分布; 样本终点严格早于当前日期
+        (循环上界 len(dates)-1 排除终点=今天的窗口); 取此前的 500 个有效样本。
+        这样 pct/RobustZ/增减份强度分位(ipos/ineg)全部不含当前样本。"""
         out = []
-        for i in range(n, len(dates)):
+        for i in range(n, len(dates) - 1):
             v = _common_chg(codes, dates[i - n], dates[i])
             if v is not None:
                 out.append(v)
