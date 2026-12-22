@@ -262,6 +262,81 @@ def build_totals(blocks, series):
     return totals
 
 
+def audit_missing(codes):
+    """核查全部配置 ETF 的份额是否取全, 生成页面最顶部的醒目提示条 HTML。
+
+    基准交易日 = 最新有任意 ETF 落盘的日期(有落盘即证明是真实交易日);
+    交易日期轴 = 所有已落盘日期, 截止基准日。
+    对每只 ETF: 从自身首次日起到基准日之间缺少的轴日期均为缺失;
+    上市前的日期不算缺失(新上市 ETF 不误报)。
+    """
+    from collections import Counter
+    cnt = Counter(d for c in SHARES for d in SHARES[c])
+    if not cnt:
+        return ""
+    base_date = max(cnt)
+    axis = [d for d in sorted(cnt) if d <= base_date]
+
+    info = {}
+    for g in CONF["groups"]:
+        for x in (g.get("funds") or []) + (g.get("universe") or []):
+            info.setdefault(x["code"], (x.get("name", x["code"]), g["name"]))
+
+    items = []
+    for c in dict.fromkeys(codes):
+        m = SHARES.get(c) or {}
+        if not m:
+            items.append((c, info.get(c, (c, ""))[0], info.get(c, (c, ""))[1], [], "从未取到"))
+            continue
+        ds = sorted(m)
+        first, last = ds[0], ds[-1]
+        if first > base_date:
+            continue
+        miss = [d for d in axis if first <= d <= base_date and d not in m]
+        if not miss:
+            continue
+        inner = [d for d in miss if d <= last]
+        tail = [d for d in miss if d > last]
+        typ = " / ".join(([f"末尾停更(末日 {last})"] if tail else []) +
+                         (["中段缺口"] if inner else []))
+        items.append((c, info.get(c, (c, ""))[0], info.get(c, (c, ""))[1], miss, typ))
+
+    if not items:
+        return ('<div class="data-ok">✓ 数据完整：'
+                f'{len(list(dict.fromkeys(codes)))}/{len(list(dict.fromkeys(codes)))} '
+                f'只 ETF 已取全 @ {base_date}</div>')
+
+    total_miss = sum(len(x[3]) for x in items)
+    groups = sorted({x[2] for x in items if x[2]})
+    rows = []
+    for c, name, grp, miss, typ in items:
+        show = "、".join(miss[:4]) + (f" 等 {len(miss)} 日" if len(miss) > 4 else "")
+        rows.append(
+            f'<tr><td class="code">{c}</td><td>{name or "-"}</td><td>{grp or "-"}</td>'
+            f'<td class="dates">{show}</td><td class="num">{len(miss)}</td>'
+            f'<td class="typ">{typ}</td></tr>')
+    thead = ('<table class="da-table"><thead><tr><th>代码</th><th>名称</th><th>板块</th>'
+             '<th>缺失日期</th><th style="text-align:center">缺口</th><th>类型</th></tr></thead>')
+    if len(rows) > 15:
+        detail = (thead + '<tbody>' + "".join(rows[:15]) + '</tbody></table>'
+                  '<details class="da-more"><summary>展开其余 ' + str(len(rows) - 15) +
+                  ' 只明细</summary>' + thead + '<tbody>' + "".join(rows[15:]) +
+                  '</tbody></table></details>')
+    else:
+        detail = thead + '<tbody>' + "".join(rows) + '</tbody></table>'
+    return (
+        '<div class="data-alert">'
+        '<div class="da-bar"><span class="da-icon">!</span><div>'
+        f'<div class="da-h">数据未取全：{len(items)} 只 ETF 缺失 {total_miss} 个交易日份额</div>'
+        f'<div class="da-sub">基准交易日 {base_date} · 涉及板块：{"、".join(groups) or "—"} · '
+        '缺失日的合计线按当日实际有数据的 ETF 求和，可能低估</div>'
+        '</div><span class="da-tag">需关注</span></div>'
+        + detail +
+        '<div class="da-foot">说明：新上市 ETF 上市前的日期不计入缺失；'
+        '本提示由页面生成时逐只核查本地份额 CSV 得出，抓取失败不补造数据。</div>'
+        '</div>')
+
+
 def build():
     codes = []  # 需读份额序列的全部代码 = funds ∪ universe（合计线用）
     for g in CONF["groups"]:
@@ -285,6 +360,7 @@ def build():
     aligned_fund_codes = {f["code"] for g in CONF["groups"] if g["key"] in ("cyb", "zz1000")
                           for f in g.get("funds", [])}
     last_date = all_dates[-1]
+    alert_html = audit_missing(codes)
 
     # 组装 JS 数据: {code: {gran: [[date, 亿份], ...]}}
     # 日=每日; 周=每周最后交易日; 月=每月最后交易日(取期末一点连成线)
@@ -515,10 +591,14 @@ def build():
             st["signal"], st["signal_detail"] = sig, detail
         b["status"] = st
 
-    return render(blocks, series, last_date, index_series, index_meta, totals)
+    return render(blocks, series, last_date, index_series, index_meta, totals, alert_html)
 
 
-def render(blocks, series, last_date, index_series=None, index_meta=None, totals=None):
+def render(blocks, series, last_date, index_series=None, index_meta=None, totals=None, alert_html=None):
+    if alert_html is None:
+        codes = list(dict.fromkeys(x["code"] for g in CONF["groups"]
+                                   for x in (g.get("funds") or []) + (g.get("universe") or [])))
+        alert_html = audit_missing(codes)
     # 方案A: 共享公共 echarts.min.js（发布时复制到站点根目录），加载失败才回退 CDN
     js = ('<script src="echarts.min.js"></script>'
           '<script>if(typeof echarts==="undefined"){document.write('
@@ -829,7 +909,28 @@ h1{{font-size:20px;text-align:center;color:#111;margin-bottom:4px}}
 .ov-note{{font-size:10px;color:#a0a0a0;margin-top:11px;line-height:1.6;padding-top:8px;border-top:1px dotted #e5e5e5}}
 @media(max-width:1100px){{.ov-cards{{grid-template-columns:repeat(2,1fr)}}}}
 @media(max-width:620px){{.ov-cards{{grid-template-columns:1fr}}}}
+/* 顶部数据完整性告警 */
+.data-alert{{background:#fff2f0;border:1px solid #f3b8b0;border-left:6px solid #c0392b;border-radius:8px;margin-bottom:16px;box-shadow:0 2px 8px #c0392b18;overflow:hidden}}
+.da-bar{{display:flex;align-items:center;gap:12px;padding:12px 16px}}
+.da-icon{{width:28px;height:28px;flex:0 0 28px;border-radius:50%;background:#c0392b;color:#fff;font-size:18px;font-weight:bold;display:flex;align-items:center;justify-content:center}}
+.da-h{{font-size:15px;font-weight:bold;color:#a93226;line-height:1.3}}
+.da-sub{{font-size:11px;color:#8e5a55;margin-top:3px;line-height:1.5}}
+.da-tag{{margin-left:auto;flex:0 0 auto;background:#c0392b;color:#fff;font-size:11px;font-weight:bold;border-radius:12px;padding:4px 12px;white-space:nowrap}}
+.da-table{{width:100%;border-collapse:collapse;font-size:12px;border-top:1px solid #f6d2cd}}
+.da-table th{{background:#fde9e6;color:#a93226;font-size:11px;text-align:left;padding:7px 14px;border-bottom:1px solid #f3b8b0}}
+.da-table td{{padding:7px 14px;border-bottom:1px solid #f9dfdb;color:#444}}
+.da-table tr:last-child td{{border-bottom:0}}
+.da-table td.code{{font-family:Consolas,monospace;font-weight:bold;color:#a93226}}
+.da-table td.dates{{color:#c0392b;font-family:Consolas,monospace}}
+.da-table td.num{{text-align:center;font-weight:bold;color:#c0392b}}
+.da-table td.typ{{color:#8e5a55;font-size:11px}}
+.da-foot{{padding:7px 14px;background:#fff8f7;font-size:10px;color:#a08080;border-top:1px dashed #f3b8b0;line-height:1.5}}
+.da-more summary{{cursor:pointer;padding:6px 14px;font-size:11px;color:#a93226;font-weight:bold;background:#fff8f7;user-select:none}}
+.da-more summary:hover{{background:#fde9e6}}
+.data-ok{{background:#eaf7ef;border:1px solid #b7e2c7;border-left:6px solid #2e9e5b;border-radius:8px;margin-bottom:16px;padding:9px 16px;font-size:12px;color:#1e7a45;font-weight:bold}}
+@media(max-width:620px){{.da-bar{{flex-wrap:wrap}}.da-tag{{margin-left:0}}.da-table{{font-size:11px}}}}
 </style></head><body>
+{alert_html}
 <h1>ETF 份额追踪</h1>
 <div class="sub">沪深交易所 · 基金规模（清算后数据）　|　数据更新：{last_date}</div>
 {adj_note_html}
