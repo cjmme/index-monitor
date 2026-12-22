@@ -207,10 +207,14 @@ def fetch_szse_history(code, start=None, end=None, retries=4):
                     rows.extend(blk.get("data") or [])
                     if blk.get("metadata"):
                         meta = blk["metadata"]
-                return rows, meta
+                # 接口偶发正常返回空列表(抖动), 尤其首页空会让整段历史被跳过;
+                # 首页空时重试, 后续页空视为翻页结束。
+                if rows or page > 1:
+                    return rows, meta
             except Exception:
-                if attempt + 1 < retries:
-                    time.sleep(1.5 * (attempt + 1))
+                pass
+            if attempt + 1 < retries:
+                time.sleep(1.5 * (attempt + 1))
         return [], {}
 
     out = {}
@@ -329,15 +333,39 @@ def main():
 
     # 深市: 深交所 fund_jjgm 历史(官方, 按季度分段 txtStart/txtEnd 取长历史)。
     # 必须传日期范围才能拿到全历史; 不传只有最近约11个交易日。
-    # 增量模式只抓本季度(补最新), rebuild 抓全部季度。
+    # 增量模式默认只抓本季度(补最新), rebuild 抓全部季度。
+    # 断档自愈: 若某只 ETF 本地终点落后全市场基准超过 LAG_DAYS 天(例如上季度
+    # 抓取抖动失败、跨季未回补), 则从该终点所在季度起回补到本季度, 避免静默断更。
     if sz_codes:
         sse_dates = sorted({d for c in sh_codes for d in shares.get(c, {})})
         key_today = sse_dates[-1] if sse_dates else dt.date.today().isoformat()
-        ranges = quarter_ranges()
-        if not args.rebuild:
-            ranges = ranges[-1:]  # 日常只补本季度
+        all_ranges = quarter_ranges()
+        cur_range = all_ranges[-1:]
+        LAG_DAYS = 10     # 超过10个自然日视为断档
+        MAX_LAG = 400     # 上限, 避免已清盘/退市基金反复扫历史
         hist_ok = 0
+        repaired = []
         for c in sz_codes:
+            if args.rebuild:
+                ranges = all_ranges
+            else:
+                m = shares.get(c) or {}
+                last = max(m) if m else None
+                lag = None
+                if last:
+                    try:
+                        lag = (dt.date.fromisoformat(key_today) - dt.date.fromisoformat(last)).days
+                    except ValueError:
+                        lag = None
+                if last is None:
+                    ranges = all_ranges[-2:]  # 新纳入 ETF: 最近2个季度
+                elif lag is not None and LAG_DAYS < lag <= MAX_LAG:
+                    idx = next((i for i, r in enumerate(all_ranges) if r[1] >= last),
+                               len(all_ranges) - 1)
+                    ranges = all_ranges[idx:]
+                    repaired.append(f"{c}({last}落后{lag}天)")
+                else:
+                    ranges = cur_range
             got = {}
             for qs, qe in ranges:
                 seg = fetch_szse_history(c, qs, qe)
@@ -346,9 +374,10 @@ def main():
             if got:
                 shares.setdefault(c, {}).update(got)  # 增量 merge, 旧数据不动
                 hist_ok += 1
+        if repaired:
+            print(f"深市断档自动回补: {len(repaired)} 只 -> {', '.join(repaired)}")
         if hist_ok:
-            print(f"深市历史(深交所fund_jjgm): {hist_ok}/{len(sz_codes)} 只, "
-                  f"本轮抓 {len(ranges)} 个季度段")
+            print(f"深市历史(深交所fund_jjgm): {hist_ok}/{len(sz_codes)} 只")
         else:
             snap, sdate = fetch_szse_snapshot()
             if snap:
