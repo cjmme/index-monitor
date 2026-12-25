@@ -1026,7 +1026,7 @@ h1{{font-size:20px;text-align:center;color:#111;margin-bottom:4px}}
 /* 顶部宽基概览卡片 */
 .overview{{background:#fff;border-radius:8px;margin-bottom:22px;padding:14px 16px;box-shadow:0 1px 4px #0001}}
 .ov-title{{font-size:14px;font-weight:bold;color:#222;margin-bottom:11px;padding-left:2px}}
-.ov-cards{{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}}
+.ov-cards{{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}}
 .ov-card{{border:1px solid #e6e9ed;border-top:4px solid var(--oc);border-radius:9px;padding:11px 12px;background:#fff;box-shadow:0 1px 3px #0001}}
 .ovc-head{{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:10px}}
 .ovc-name{{font-size:13px;font-weight:bold;color:#222;white-space:nowrap}}
@@ -1039,7 +1039,7 @@ h1{{font-size:20px;text-align:center;color:#111;margin-bottom:4px}}
 .ov-sig{{color:#555;font-size:11px;line-height:1.4;margin-top:7px;background:#faf7fc;border-left:2px solid var(--oc);border-radius:4px;padding:5px 8px}}
 .ov-na{{color:#bbb}}
 .ov-note{{font-size:10px;color:#a0a0a0;margin-top:11px;line-height:1.6;padding-top:8px;border-top:1px dotted #e5e5e5}}
-@media(max-width:1100px){{.ov-cards{{grid-template-columns:repeat(2,1fr)}}}}
+@media(max-width:1280px){{.ov-cards{{grid-template-columns:repeat(2,1fr)}}}}
 @media(max-width:620px){{.ov-cards{{grid-template-columns:1fr}}}}
 /* 顶部数据完整性告警 */
 .data-alert{{background:#fff2f0;border:1px solid #f3b8b0;border-left:6px solid #c0392b;border-radius:8px;margin-bottom:16px;box-shadow:0 2px 8px #c0392b18;overflow:hidden}}

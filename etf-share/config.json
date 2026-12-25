@@ -1,5 +1,5 @@
 {
-  "_说明": "ETF份额追踪品种配置。6 类宽基 ETF，每类 5 只展示(funds)；沪深300组额外含 universe=全量30只、中证500组=全量29只用于合计线。code=6位基金代码，market=sh(上交所)/sz(深交所)，name=图中简称。份额历史由 fetch.py 逐日抓取落盘到 data/shares/{code}.csv（每只一个文件，date,shares 两列）。indices=该板块可叠加的基准价格指数数组(code/name/source)，由 fetch_index.py 落盘到 data/index/{index.code}.csv，build.py 归一化后叠加在总图右轴、各自可开关；同一品种多只ETF共用一条指数，多品种则各配一条。",
+  "_说明": "ETF份额追踪品种配置。7 类宽基 ETF，每类 5 只展示(funds)；沪深300组额外含 universe=全量30只、中证500组=全量29只用于合计线。code=6位基金代码，market=sh(上交所)/sz(深交所)，name=图中简称。份额历史由 fetch.py 逐日抓取落盘到 data/shares/{code}.csv（每只一个文件，date,shares 两列）。indices=该板块可叠加的基准价格指数数组(code/name/source)，由 fetch_index.py 落盘到 data/index/{index.code}.csv，build.py 归一化后叠加在总图右轴、各自可开关；同一品种多只ETF共用一条指数，多品种则各配一条。",
   "history_days": 765,
   "adjustments": [
     {
@@ -40,19 +40,19 @@
           "name": "上证50ETF易方达"
         },
         {
-          "code": "510800",
-          "market": "sh",
-          "name": "上证50ETF建信"
-        },
-        {
           "code": "530000",
           "market": "sh",
           "name": "上证50ETF天弘"
         },
         {
-          "code": "530050",
+          "code": "510710",
           "market": "sh",
-          "name": "上证50ETF东财"
+          "name": "上证50ETF博时"
+        },
+        {
+          "code": "510800",
+          "market": "sh",
+          "name": "上证50ETF建信"
         }
       ],
       "universe": [
@@ -142,9 +142,9 @@
           "name": "沪深300ETF华夏"
         },
         {
-          "code": "510360",
-          "market": "sh",
-          "name": "沪深300ETF广发"
+          "code": "159919",
+          "market": "sz",
+          "name": "沪深300ETF嘉实"
         },
         {
           "code": "515330",
@@ -324,14 +324,9 @@
           "name": "中证500ETF南方"
         },
         {
-          "code": "510510",
-          "market": "sh",
-          "name": "中证500ETF广发"
-        },
-        {
-          "code": "510580",
-          "market": "sh",
-          "name": "中证500ETF易方达"
+          "code": "159922",
+          "market": "sz",
+          "name": "中证500ETF嘉实"
         },
         {
           "code": "512500",
@@ -339,9 +334,14 @@
           "name": "中证500ETF华夏"
         },
         {
-          "code": "512510",
+          "code": "510580",
           "market": "sh",
-          "name": "中证500ETF华泰柏瑞"
+          "name": "中证500ETF易方达"
+        },
+        {
+          "code": "510510",
+          "market": "sh",
+          "name": "中证500ETF广发"
         }
       ],
       "universe": [
@@ -511,14 +511,14 @@
           "name": "中证1000ETF南方"
         },
         {
-          "code": "560010",
-          "market": "sh",
-          "name": "中证1000ETF广发"
-        },
-        {
           "code": "159845",
           "market": "sz",
           "name": "中证1000ETF华夏"
+        },
+        {
+          "code": "560010",
+          "market": "sh",
+          "name": "中证1000ETF广发"
         },
         {
           "code": "159633",
@@ -628,19 +628,19 @@
           "name": "创业板ETF易方达"
         },
         {
-          "code": "159948",
-          "market": "sz",
-          "name": "创业板ETF南方"
-        },
-        {
           "code": "159952",
           "market": "sz",
           "name": "创业板ETF广发"
         },
         {
-          "code": "159908",
+          "code": "159977",
           "market": "sz",
-          "name": "创业板ETF博时"
+          "name": "创业板ETF天弘"
+        },
+        {
+          "code": "159948",
+          "market": "sz",
+          "name": "创业板ETF南方"
         },
         {
           "code": "159957",
@@ -739,27 +739,12 @@
     },
     {
       "key": "kechuang",
-      "name": "科创板 ETF",
+      "name": "科创50 ETF",
       "color": "#16a085",
       "indices": [
         {
           "code": "000688",
           "name": "科创50",
-          "source": "csindex"
-        },
-        {
-          "code": "000685",
-          "name": "科创芯片",
-          "source": "csindex"
-        },
-        {
-          "code": "950125",
-          "name": "科创半导体材料设备",
-          "source": "csindex"
-        },
-        {
-          "code": "000698",
-          "name": "科创100",
           "source": "csindex"
         }
       ],
@@ -772,24 +757,127 @@
         {
           "code": "588080",
           "market": "sh",
-          "name": "科创板50ETF易方达"
+          "name": "科创50ETF易方达"
         },
         {
-          "code": "588170",
+          "code": "588050",
           "market": "sh",
-          "name": "科创半导体ETF华夏"
+          "name": "科创50ETF工银"
         },
         {
-          "code": "588200",
+          "code": "588060",
           "market": "sh",
-          "name": "科创芯片ETF嘉实"
+          "name": "科创50ETF广发"
         },
         {
-          "code": "588220",
+          "code": "588090",
           "market": "sh",
-          "name": "科创100ETF博时"
+          "name": "科创50ETF华泰柏瑞"
         }
-      ]
+      ],
+      "universe": [
+        {
+          "code": "588000",
+          "market": "sh",
+          "name": "科创50ETF华夏"
+        },
+        {
+          "code": "588040",
+          "market": "sh",
+          "name": "科创50ETF鹏华"
+        },
+        {
+          "code": "588050",
+          "market": "sh",
+          "name": "科创50ETF工银"
+        },
+        {
+          "code": "588060",
+          "market": "sh",
+          "name": "科创50ETF广发"
+        },
+        {
+          "code": "588080",
+          "market": "sh",
+          "name": "科创50ETF易方达"
+        },
+        {
+          "code": "588090",
+          "market": "sh",
+          "name": "科创50ETF华泰柏瑞"
+        },
+        {
+          "code": "588150",
+          "market": "sh",
+          "name": "科创50ETF南方"
+        },
+        {
+          "code": "588180",
+          "market": "sh",
+          "name": "科创50ETF国联安"
+        },
+        {
+          "code": "588280",
+          "market": "sh",
+          "name": "科创50ETF华安"
+        },
+        {
+          "code": "588370",
+          "market": "sh",
+          "name": "科创50ETF南方"
+        },
+        {
+          "code": "588450",
+          "market": "sh",
+          "name": "科创50ETF招商"
+        },
+        {
+          "code": "588460",
+          "market": "sh",
+          "name": "科创50ETF鹏华"
+        },
+        {
+          "code": "588720",
+          "market": "sh",
+          "name": "科创50ETF中银"
+        },
+        {
+          "code": "588840",
+          "market": "sh",
+          "name": "科创50ETF万家"
+        },
+        {
+          "code": "588870",
+          "market": "sh",
+          "name": "科创50ETF汇添富"
+        },
+        {
+          "code": "588940",
+          "market": "sh",
+          "name": "科创50ETF富国"
+        },
+        {
+          "code": "588950",
+          "market": "sh",
+          "name": "科创50ETF景顺长城"
+        },
+        {
+          "code": "589150",
+          "market": "sh",
+          "name": "科创50ETF平安"
+        },
+        {
+          "code": "589360",
+          "market": "sh",
+          "name": "科创50ETF国泰"
+        },
+        {
+          "code": "589850",
+          "market": "sh",
+          "name": "科创50ETF东财"
+        }
+      ],
+      "_universe说明": "全量跟踪上证科创板50成份指数(000688)的场内ETF共20只；funds为按最新季报基金资产规模排序的前5只代表；合计线按universe全量求和"
     },
     {
       "key": "hongli",
