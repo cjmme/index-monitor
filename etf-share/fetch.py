@@ -6,7 +6,8 @@
         TOT_VOL 单位为"万份"，×10000 = 份。支持按 STAT_DATE 查历史，稳定。
   - 深交所: fund.szse.cn/api/report/ShowReport (CATALOGID=fund_jjgm)
         按缺日起止区间抓历史份额(支持单日/短区间, 单次跨度上限约6个月);
-        失败即跳过, 沿用已落盘历史, 由页面顶部告警条如实展示缺失。
+        Actions 窗口常返回空, 最新交易日以腾讯行情字段[72]兜底;
+        仍失败则留空不插值, 由页面顶部告警条如实展示缺失。
 
 落盘 data/shares/{code}.csv: date,shares 两列（份额单位：份，整数）。
 每只 ETF 一个文件，每日只 append 新行，git diff 清晰、失败品种不动、原子写。
@@ -33,6 +34,8 @@ ROOT = BASE.parent
 CONF = json.loads((BASE / "config.json").read_text(encoding="utf-8"))
 DATA_DIR = BASE / "data" / "shares"
 HISTORY_DAYS = CONF.get("history_days", 240)
+import events as _ev
+EXITS = _ev.exit_map(_ev.load_events())
 
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/88.0"}
 SSE_URL = "https://query.sse.com.cn/commonQuery.do"
@@ -305,6 +308,7 @@ def main():
     sh_codes = {c for c, m in codes.items() if m == "sh"}
     sz_codes = {c for c, m in codes.items() if m == "sz"}
     shares = load_shares()
+    orig_keys = {c: set(m) for c, m in shares.items()}  # 已有历史不删, 只阻止新增退出日后数据
     for c in codes:
         shares.setdefault(c, {})
 
@@ -317,33 +321,45 @@ def main():
     LOOKBACK = 10  # 日常回看最近10个自然日(约7个交易日), 覆盖周末与补漏
     t0 = time.time()
 
+    def live_on(c, d):
+        """已登记退出的 ETF 自 exit_date 起不再抓取/补缺（历史 CSV 保留）。"""
+        cut = EXITS.get(c, {}).get("exit_date")
+        return not (cut and d >= cut)
+
+    def coverage(d):
+        live = [c for c in sh_codes if live_on(c, d)]
+        if not live:
+            return 1.0
+        return sum(1 for c in live if d in shares.get(c, {})) / len(live)
+
     # 1) 沪市按天抓最近 LOOKBACK 日, 同时探测真实交易日(接口返回空=非交易日)
     cand = recent_trade_dates(args.days if args.rebuild else LOOKBACK)
     trade_dates = []
     got_days = 0
     for d in cand:
-        covered = sum(1 for c in sh_codes if d in shares.get(c, {})) >= len(sh_codes) * 0.8
-        if covered and not args.rebuild:
+        if coverage(d) >= 0.8 and not args.rebuild:
             trade_dates.append(d)
             continue
         row = fetch_sse_day(d, sh_codes)
         if row:
             trade_dates.append(d)
             for c, v in row.items():
-                shares[c][d] = v
+                if live_on(c, d):
+                    shares[c][d] = v
             got_days += 1
     # 覆盖偏低的交易日重试, 救回接口漏行
     if not args.rebuild:
         for d in trade_dates:
-            if sum(1 for c in sh_codes if d in shares.get(c, {})) >= len(sh_codes) * 0.8:
+            if coverage(d) >= 0.8:
                 continue
             for _ in range(2):
                 row = fetch_sse_day(d, sh_codes)
                 if not row:
                     break
                 for c, v in row.items():
-                    shares[c][d] = v
-                if sum(1 for c in sh_codes if d in shares.get(c, {})) >= len(sh_codes) * 0.8:
+                    if live_on(c, d):
+                        shares[c][d] = v
+                if coverage(d) >= 0.8:
                     break
 
     # 2) 统一交易日轴 = 全部已落盘日期 ∪ 沪市探测到的交易日(含全市场漏抓的日子)
@@ -358,11 +374,13 @@ def main():
         for d in dates:
             row = fetch_sse_day(d, sh_codes)
             for c, v in row.items():
-                shares[c][d] = v
+                if live_on(c, d):
+                    shares[c][d] = v
         for c in sz_codes:
             got = {}
             for qs, qe in quarter_ranges():
-                got.update(fetch_szse_history(c, qs, qe))
+                seg = fetch_szse_history(c, qs, qe)
+                got.update({d: v for d, v in seg.items() if live_on(c, d)})
             if got:
                 shares.setdefault(c, {}).update(got)
                 sz_repaired += 1
@@ -373,12 +391,13 @@ def main():
             m = shares.setdefault(c, {})
             first = min(m) if m else base_date
             for d in axis:
-                if first <= d <= base_date and d not in m:
+                if first <= d <= base_date and live_on(c, d) and d not in m:
                     sh_miss.setdefault(d, []).append(c)
         for d, cs in sorted(sh_miss.items()):
             row = fetch_sse_day(d, set(cs))
             for c, v in row.items():
-                shares[c][d] = v
+                if live_on(c, d):
+                    shares[c][d] = v
             if row:
                 sh_repaired += 1
 
@@ -389,13 +408,15 @@ def main():
                 # 新纳入 ETF: 先抓最近2个季度建立历史, 之后日常按天维护
                 got = {}
                 for qs, qe in quarter_ranges()[-2:]:
-                    got.update(fetch_szse_history(c, qs, qe))
+                    seg = fetch_szse_history(c, qs, qe)
+                    got.update({d: v for d, v in seg.items() if live_on(c, d)})
                 if got:
                     m.update(got)
                     sz_repaired += 1
                 continue
             first = min(m)
-            miss = [d for d in axis if first <= d <= base_date and d not in m]
+            miss = [d for d in axis if first <= d <= base_date
+                    and live_on(c, d) and d not in m]
             if not miss:
                 continue
             lo = hi = miss[0]
@@ -411,15 +432,29 @@ def main():
                 m[k] = v
             if any(d in m for d in miss):
                 sz_repaired += 1
-        if sz_repaired == 0 and base_date:
-            snap, sdate = fetch_szse_snapshot()
-            if snap:
-                key = sdate if (sdate and re.match(r"\d{4}-\d{2}-\d{2}", sdate)) else base_date
+        # 深市兜底: GitHub Actions 运行窗口下 fund_jjgm 历史接口常返回空,
+        # 恢复旧版有效的腾讯行情字段[72]快照, 补最新交易日份额。
+        # 腾讯只提供最新一日快照, 中段历史缺口仍由 fund_jjgm 按缺日区间补齐。
+        if base_date:
+            need = [c for c in sz_codes
+                    if live_on(c, base_date) and base_date not in shares.get(c, {})]
+            if need:
+                snap = fetch_tencent_shares(need)
+                got = 0
                 for c, v in snap.items():
-                    if c in sz_codes:
-                        shares[c][key] = int(round(v))
-                print(f"深市快照(深交所): {len([c for c in snap if c in sz_codes])} 只 @ {key}")
+                    if c in need and live_on(c, base_date):
+                        shares[c][base_date] = int(round(v))
+                        got += 1
+                if got:
+                    print(f"深市快照(腾讯兜底): {got} 只 @ {base_date}")
 
+    # 已退出 ETF: 不新增 exit_date 之后的数据, 但原有历史行一律保留
+    for c, ex in EXITS.items():
+        cut = ex.get("exit_date")
+        if cut and c in shares:
+            for d in list(shares[c]):
+                if d >= cut and d not in orig_keys.get(c, set()):
+                    del shares[c][d]
     save_shares(shares)
     n_dates = len({d for c in shares for d in shares[c]})
     total = sum(len(v) for v in shares.values())
