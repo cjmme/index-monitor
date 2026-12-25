@@ -18,6 +18,103 @@
   "_adjustments说明": "份额折算复权：折算日之前的份额 × ratio，使其与折算后口径可比。支持同一ETF多次折算（按日期从晚到早依次累乘）。目前仅510310在2024-09-20做过份额合并。",
   "groups": [
     {
+      "key": "sz50",
+      "name": "上证50 ETF",
+      "color": "#2c3e50",
+      "indices": [
+        {
+          "code": "000016",
+          "name": "上证50",
+          "source": "csindex"
+        }
+      ],
+      "funds": [
+        {
+          "code": "510050",
+          "market": "sh",
+          "name": "上证50ETF华夏"
+        },
+        {
+          "code": "510100",
+          "market": "sh",
+          "name": "上证50ETF易方达"
+        },
+        {
+          "code": "510800",
+          "market": "sh",
+          "name": "上证50ETF建信"
+        },
+        {
+          "code": "530000",
+          "market": "sh",
+          "name": "上证50ETF天弘"
+        },
+        {
+          "code": "530050",
+          "market": "sh",
+          "name": "上证50ETF东财"
+        }
+      ],
+      "universe": [
+        {
+          "code": "510050",
+          "market": "sh",
+          "name": "上证50ETF华夏"
+        },
+        {
+          "code": "510100",
+          "market": "sh",
+          "name": "上证50ETF易方达"
+        },
+        {
+          "code": "510190",
+          "market": "sh",
+          "name": "上证50ETF华安"
+        },
+        {
+          "code": "510600",
+          "market": "sh",
+          "name": "上证50ETF申万菱信"
+        },
+        {
+          "code": "510680",
+          "market": "sh",
+          "name": "上证50ETF万家"
+        },
+        {
+          "code": "510710",
+          "market": "sh",
+          "name": "上证50ETF博时"
+        },
+        {
+          "code": "510800",
+          "market": "sh",
+          "name": "上证50ETF建信"
+        },
+        {
+          "code": "510850",
+          "market": "sh",
+          "name": "上证50ETF工银"
+        },
+        {
+          "code": "530000",
+          "market": "sh",
+          "name": "上证50ETF天弘"
+        },
+        {
+          "code": "530050",
+          "market": "sh",
+          "name": "上证50ETF东财"
+        },
+        {
+          "code": "563090",
+          "market": "sh",
+          "name": "上证50增强ETF易方达"
+        }
+      ],
+      "_universe说明": "全量跟踪上证50(000016)的场内ETF共11只；funds为前台展示的5只代表；合计线按universe全量求和"
+    },
+    {
       "key": "hs300",
       "name": "沪深300 ETF",
       "color": "#c0392b",

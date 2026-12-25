@@ -79,6 +79,12 @@ def apply_adjustments(shares):
 
 apply_adjustments(SHARES)
 
+import events as _ev
+EVENTS = _ev.load_events()
+EXITS = _ev.exit_map(EVENTS)
+VALID = _ev.valid_view(SHARES, EVENTS)  # 合计线 + 共同篮子指标视图（清盘退出/吸收合并校正后）
+RATIO_CHECKS = _ev.verify_ratios(SHARES, EVENTS, CONF.get("adjustments", []))
+
 
 def load_quarter():
     """读 data/quarterly/*.csv → {code: {date: 份额(份)}}（季度末总份额）。"""
@@ -210,7 +216,7 @@ def build_totals(blocks, series):
         if use_universe:
             lens = {c: len(series.get(c, {}).get("day", [])) for c in universe}
             maxlen = max(lens.values()) if lens else 0
-            core = ([c for c in universe if lens[c] >= maxlen * 0.8]
+            core = ([c for c in universe if lens[c] >= maxlen * 0.9]
                     if maxlen else universe)
         else:
             core = universe
@@ -283,16 +289,28 @@ def audit_missing(codes):
             info.setdefault(x["code"], (x.get("name", x["code"]), g["name"]))
 
     items = []
+    n_retired = 0
     for c in dict.fromkeys(codes):
+        ex = EXITS.get(c)
+        if ex and ex.get("exit_date"):
+            # 已退出监测范围：只检查退出日之前的历史，退出日之后不算缺失
+            eff_end = (dt.date.fromisoformat(ex["exit_date"]) - dt.timedelta(days=1)).isoformat()
+            c_axis = [d for d in axis if d <= eff_end]
+            n_retired += 1
+        else:
+            c_axis = axis
+        if not c_axis:
+            continue
+        end_date = c_axis[-1]
         m = SHARES.get(c) or {}
         if not m:
             items.append((c, info.get(c, (c, ""))[0], info.get(c, (c, ""))[1], [], "从未取到"))
             continue
         ds = sorted(m)
         first, last = ds[0], ds[-1]
-        if first > base_date:
+        if first > end_date:
             continue
-        miss = [d for d in axis if first <= d <= base_date and d not in m]
+        miss = [d for d in c_axis if first <= d <= end_date and d not in m]
         if not miss:
             continue
         inner = [d for d in miss if d <= last]
@@ -301,10 +319,12 @@ def audit_missing(codes):
                          (["中段缺口"] if inner else []))
         items.append((c, info.get(c, (c, ""))[0], info.get(c, (c, ""))[1], miss, typ))
 
+    n_all = len(list(dict.fromkeys(codes)))
+    n_active = n_all - n_retired
     if not items:
+        tail = f' · 已退出 {n_retired} 只（不计缺失）' if n_retired else ''
         return ('<div class="data-ok">✓ 数据完整：'
-                f'{len(list(dict.fromkeys(codes)))}/{len(list(dict.fromkeys(codes)))} '
-                f'只 ETF 已取全 @ {base_date}</div>')
+                f'{n_active}/{n_active} 只有效 ETF 已取全 @ {base_date}{tail}</div>')
 
     total_miss = sum(len(x[3]) for x in items)
     groups = sorted({x[2] for x in items if x[2]})
@@ -333,8 +353,61 @@ def audit_missing(codes):
         '</div><span class="da-tag">需关注</span></div>'
         + detail +
         '<div class="da-foot">说明：新上市 ETF 上市前的日期不计入缺失；'
+        '已登记退出的 ETF 从退出日起不计入缺失；'
         '本提示由页面生成时逐只核查本地份额 CSV 得出，抓取失败不补造数据。</div>'
         '</div>')
+
+
+def event_banner_html():
+    """页面顶部生命周期事件条：清盘退出 / 吸收合并 / 待确认退出候选 / 比例反推校验。"""
+    dl = EVENTS.get("delistings", [])
+    mg = EVENTS.get("mergers", [])
+    cand = _ev.load_candidates()
+    if not dl and not mg and not cand:
+        return ""
+    demo_tag = ('<span class="ev-demo">演示事件 · 未登记正式台账</span>'
+                if EVENTS.get("_demo") else '')
+    rows = []
+    for d in dl:
+        c = d["code"]
+        ed = d.get("exit_date") or d.get("date") or ""
+        sh = SHARES.get(c, {})
+        prev = [x for x in sorted(sh) if x < ed]
+        shares_s = f'{sh[prev[-1]] / 1e8:.2f} 亿份' if prev else '—'
+        rows.append(
+            f'<div class="ev-row"><span class="ev-tag delist">▼ 清盘退出</span>'
+            f'<b>{c}</b> {d.get("name", "") or ""}'
+            f' · 退出日 {ed} · 退出前份额 {shares_s} · {d.get("reason", "清盘退出")}'
+            f'<span class="ev-note">历史 CSV 保留；自退出日起不计入有效总份额，合计线按当前有效篮子回溯校正</span></div>')
+    for m in mg:
+        a, b, ed, k = m["from"], m["to"], m["date"], m.get("ratio")
+        sh = SHARES.get(a, {})
+        prev = [x for x in sorted(sh) if x < ed]
+        shares_s = f'{sh[prev[-1]] / 1e8:.2f} 亿份' if prev else '—'
+        rows.append(
+            f'<div class="ev-row"><span class="ev-tag merger">⇄ 吸收合并</span>'
+            f'<b>{a}</b> → <b>{b}</b> · 生效日 {ed} · 份额转换比例 {k}'
+            f' · 退出方份额 {shares_s} · {m.get("reason", "吸收合并")}'
+            f'<span class="ev-note">按正式方案份额转换比例将 A 历史份额换算到 B 口径并入合计线与指标；'
+            f'B 自身历史不乘该比例，承接份额不重复计入</span></div>')
+    checks = [x for x in RATIO_CHECKS if x.get("kind") == "合并"]
+    for x in checks:
+        flag = '' if x["ok"] else ' <span class="ev-warn">⚠ 比例反推偏差较大，请复核</span>'
+        rows.append(
+            f'<div class="ev-row ev-check"><span class="ev-tag check">比例校验</span>'
+            f'{x["code"]} @ {x["date"]} · 登记比例 {x["ratio"]} · 实际反推 {x["implied"]}'
+            f' · 偏差 {x["diff_pct"]}%{flag}</div>')
+    cand_html = ''
+    if cand:
+        lst = "、".join(f'{x.get("code")} {x.get("name", "")}' for x in cand[:12])
+        cand_html = (f'<div class="ev-row ev-cand"><span class="ev-tag cand">待确认</span>'
+                     f'疑似退出监测范围 {len(cand)} 只：{lst}'
+                     f'<span class="ev-note">仅自动发现列出，未确认前不改动统计口径；'
+                     f'确认后登记 data/events.json 生效</span></div>')
+    return (
+        '<div class="event-bar">'
+        '<div class="ev-head">生命周期事件与篮子校正' + demo_tag + '</div>'
+        + "".join(rows) + cand_html + '</div>')
 
 
 def build():
@@ -364,25 +437,35 @@ def build():
 
     # 组装 JS 数据: {code: {gran: [[date, 亿份], ...]}}
     # 日=每日; 周=每周最后交易日; 月=每月最后交易日(取期末一点连成线)
-    series = {}
-    for c in codes:
-        daily = [[d, round(SHARES[c][d] / 1e8, 4)]
-                 for d in all_dates if d in SHARES.get(c, {})]
-        # 展示线起点对齐: 深市数据可追到2023-10, 裁到沪市共同起点2023-11-24,
-        # 与其他板块展示线口径一致(数据本身保留, 仅前端展示裁剪)。
-        if c in aligned_fund_codes and global_start:
-            daily = [p for p in daily if p[0] >= global_start]
-        # 季度: 有季度CSV(创业板5只)直接用; 其余从日线resample出季末点
-        if c in QUARTER:
-            quarter = [[d, round(v / 1e8, 4)] for d, v in sorted(QUARTER[c].items())]
-        else:
-            quarter = resample(daily, "quarter")
-        series[c] = {
-            "day": daily,
-            "week": resample(daily, "week"),
-            "month": resample(daily, "month"),
-            "quarter": quarter,
-        }
+    # series: 单只展示线（基于 SHARES，退出日之后截断，保留真实历史）
+    # vseries: 合计线/共同篮子指标视图（基于 VALID，清盘回溯剔除 + 合并按份额转换比例换算）
+    def make_series(src, cuts=None):
+        out = {}
+        for c in codes:
+            m = src.get(c) or {}
+            cut = (cuts or {}).get(c)
+            daily = [[d, round(m[d] / 1e8, 4)]
+                     for d in all_dates if d in m and (not cut or d < cut)]
+            # 展示线起点对齐: 深市数据可追到2023-10, 裁到沪市共同起点2023-11-24,
+            # 与其他板块展示线口径一致(数据本身保留, 仅前端展示裁剪)。
+            if c in aligned_fund_codes and global_start:
+                daily = [p for p in daily if p[0] >= global_start]
+            # 季度: 有季度CSV(创业板5只)直接用; 其余从日线resample出季末点
+            if c in QUARTER and c not in (cuts or {}):
+                quarter = [[d, round(v / 1e8, 4)] for d, v in sorted(QUARTER[c].items())]
+            else:
+                quarter = resample(daily, "quarter")
+            out[c] = {
+                "day": daily,
+                "week": resample(daily, "week"),
+                "month": resample(daily, "month"),
+                "quarter": quarter,
+            }
+        return out
+
+    cuts = {c: ex["exit_date"] for c, ex in EXITS.items() if ex.get("exit_date")}
+    series = make_series(SHARES, cuts)
+    vseries = make_series(VALID)
 
     # 基准指数归一化序列: {指数code: {name, 各粒度序列}}。
     # 每个板块可配多条指数(多品种), 每条独立开关; 同一指数被多板块共用时只算一次。
@@ -410,11 +493,14 @@ def build():
             index_meta[code] = {"name": spec.get("name", code), "code": code}
 
     # 新上市/新并入 ETF 标记: 份额数据首次日期 > 2023-11-24, 同日多只合并为一个点
+    # 已登记退出的 ETF 不再标为新上市
     def new_listing_points(g):
         uni = g.get("universe") or g.get("funds") or []
         by = {}
         for u in uni:
             c = u["code"]
+            if c in EXITS:
+                continue
             sh = SHARES.get(c, {})
             if not sh:
                 continue
@@ -427,6 +513,48 @@ def build():
             })
         return [{"date": d, "funds": sorted(by[d], key=lambda x: x["code"])}
                 for d in sorted(by)]
+
+    # 清盘退出 / 吸收合并事件标记（同日多只合并为一个点）
+    code_group, code_name = {}, {}
+    for g in CONF["groups"]:
+        for u in (g.get("universe") or g.get("funds") or []):
+            code_group[u["code"]] = g["key"]
+            code_name[u["code"]] = u.get("name", u["code"])
+
+    def event_points(g):
+        by = {}
+        for d in EVENTS.get("delistings", []):
+            c = d["code"]
+            if code_group.get(c) != g["key"]:
+                continue
+            ed = d.get("exit_date") or d.get("date") or ""
+            if not ed:
+                continue
+            sh = SHARES.get(c, {})
+            prev = [x for x in sorted(sh) if x < ed]
+            by.setdefault(ed, []).append({
+                "type": "delist", "code": c,
+                "name": d.get("name") or code_name.get(c, c),
+                "date": ed, "reason": d.get("reason", "清盘退出"),
+                "shares": round(sh[prev[-1]] / 1e8, 2) if prev else None,
+            })
+        for m in EVENTS.get("mergers", []):
+            a = m["from"]
+            if code_group.get(a) != g["key"]:
+                continue
+            ed = m["date"]
+            sh = SHARES.get(a, {})
+            prev = [x for x in sorted(sh) if x < ed]
+            by.setdefault(ed, []).append({
+                "type": "merger", "code": a,
+                "name": m.get("from_name") or code_name.get(a, a),
+                "to": m["to"], "to_name": code_name.get(m["to"], m["to"]),
+                "ratio": m.get("ratio"), "date": ed,
+                "reason": m.get("reason", "吸收合并"),
+                "shares": round(sh[prev[-1]] / 1e8, 2) if prev else None,
+            })
+        return [{"date": dd, "events": sorted(by[dd], key=lambda x: x["code"])}
+                for dd in sorted(by)]
 
     blocks = []
     for g in CONF["groups"]:
@@ -454,11 +582,13 @@ def build():
             "cards": cards, "funds": funds,
             "index_list": idx_list,
             "universe_codes": [u["code"] for u in g.get("universe", [])],
-            "universe_size": len(g.get("universe", [])) or len(funds),
+            "universe_size": len([u for u in g.get("universe", []) if u["code"] not in EXITS])
+                             or len(funds),
             "new_listings": new_listing_points(g),
+            "events": event_points(g),
         })
 
-    totals = build_totals(blocks, series)
+    totals = build_totals(blocks, vseries)
 
     # ===== 板块状态判定(v2) =====
     # 两个独立指标:
@@ -476,12 +606,13 @@ def build():
 
     def _common_chg(codes, d0, d1):
         """份额变化率(共同篮子): 只取起点日d0与终点日d1都有份额数据的ETF,
-        各自复权份额求和后再比。新上市ETF因d0时点不存在而自动排除,
-        不贡献增长率; 其份额仍保留在合计线(全市场总份额)中。"""
+        各自复权份额求和后再比。基于 VALID(清盘退出回溯剔除、吸收合并按份额
+        转换比例换算), 新上市ETF因d0时点不存在而自动排除, 不贡献增长率;
+        退出ETF不再进入篮子, 合并承接不会重复计算或误判为流出/流入。"""
         s0 = s1 = 0.0
         cnt = 0
         for c in codes:
-            m = SHARES.get(c, {})
+            m = VALID.get(c, {})
             if d0 in m and d1 in m and m[d0] and m[d1]:
                 s0 += m[d0]
                 s1 += m[d1]
@@ -819,8 +950,9 @@ def render(blocks, series, last_date, index_series=None, index_meta=None, totals
     if adj_notes:
         detail = "；".join(
             f'{a["code"]} {a["date"]} 比例{a["ratio"]}' for a in adj_notes)
-        adj_note_html = (f'<div class="adjnote">份额口径：已对发生份额合并/拆分的 ETF 做复权'
-                         f'（折算日前的份额按比例调整，使曲线连续可比）；涉及 {detail}。</div>')
+        adj_note_html = (f'<div class="adjnote">份额口径：已按正式方案的份额折算比例对发生份额合并/拆分的 ETF 做复权'
+                         f'（折算日前的份额按比例调整，使曲线连续可比）；涉及 {detail}。'
+                         f'清盘退出与吸收合并按顶部事件台账做篮子缩容校正，原始历史数据完整保留。</div>')
 
     return f"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -894,7 +1026,7 @@ h1{{font-size:20px;text-align:center;color:#111;margin-bottom:4px}}
 /* 顶部宽基概览卡片 */
 .overview{{background:#fff;border-radius:8px;margin-bottom:22px;padding:14px 16px;box-shadow:0 1px 4px #0001}}
 .ov-title{{font-size:14px;font-weight:bold;color:#222;margin-bottom:11px;padding-left:2px}}
-.ov-cards{{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}}
+.ov-cards{{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}}
 .ov-card{{border:1px solid #e6e9ed;border-top:4px solid var(--oc);border-radius:9px;padding:11px 12px;background:#fff;box-shadow:0 1px 3px #0001}}
 .ovc-head{{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:10px}}
 .ovc-name{{font-size:13px;font-weight:bold;color:#222;white-space:nowrap}}
@@ -929,8 +1061,20 @@ h1{{font-size:20px;text-align:center;color:#111;margin-bottom:4px}}
 .da-more summary:hover{{background:#fde9e6}}
 .data-ok{{background:#eaf7ef;border:1px solid #b7e2c7;border-left:6px solid #2e9e5b;border-radius:8px;margin-bottom:16px;padding:9px 16px;font-size:12px;color:#1e7a45;font-weight:bold}}
 @media(max-width:620px){{.da-bar{{flex-wrap:wrap}}.da-tag{{margin-left:0}}.da-table{{font-size:11px}}}}
+/* 生命周期事件条 */
+.event-bar{{background:#f4f6fb;border:1px solid #d5dceb;border-left:6px solid #5b6fa8;border-radius:8px;margin-bottom:16px;padding:10px 15px;box-shadow:0 1px 4px #0001}}
+.ev-head{{font-size:13px;font-weight:bold;color:#34446e;margin-bottom:7px}}
+.ev-demo{{margin-left:10px;font-size:10px;font-weight:bold;color:#fff;background:#e67e22;border-radius:10px;padding:2px 9px}}
+.ev-row{{font-size:11px;color:#444;line-height:1.6;padding:4px 0;border-top:1px dashed #dde3f0}}
+.ev-row b{{font-family:Consolas,monospace;color:#2c3a5e}}
+.ev-tag{{display:inline-block;font-size:10px;font-weight:bold;color:#fff;border-radius:10px;padding:2px 8px;margin-right:7px;white-space:nowrap}}
+.ev-tag.delist{{background:#7f8c8d}} .ev-tag.merger{{background:#6c5ce7}} .ev-tag.check{{background:#2980b9}} .ev-tag.cand{{background:#d68910}}
+.ev-note{{display:block;color:#8892a8;font-size:10px;padding-left:2px}}
+.ev-warn{{color:#c0392b;font-weight:bold}}
+@media(max-width:620px){{.event-bar{{padding:9px 11px}}}}
 </style></head><body>
 {alert_html}
+{event_banner_html()}
 <h1>ETF 份额追踪</h1>
 <div class="sub">沪深交易所 · 基金规模（清算后数据）　|　数据更新：{last_date}</div>
 {adj_note_html}
@@ -967,15 +1111,16 @@ function zoomOpt(gran, withSlider){{
 
 var IDX_COLORS=['#1565c0','#6a1b9a','#00838f','#c62828','#ef6c00','#3949ab'];
 var TOTAL_COLOR='#111';  // 板块合计线: 黑色加粗, 与彩色指数区分
-function lineOpt(series, names, gran, idxs, total, marks){{
+function lineOpt(series, names, gran, idxs, total, marks, evmarks){{
   var z=zoomOpt(gran, true);
   // 日期并集做统一横轴: 数据起点晚的品种在早期为 null(不连线), 而不是按索引错位左对齐
   var dset={{}};
   series.forEach(function(s){{ (s.data||[]).forEach(function(p){{ dset[p[0]]=1 }}) }});
   (idxs||[]).forEach(function(ix){{ (ix.data||[]).forEach(function(p){{ dset[p[0]]=1 }}) }});
   if(total && total.map){{ Object.keys(total.map).forEach(function(d){{dset[d]=1}}) }}
-  // 新上市标记日期也纳入横轴(若合计线该粒度无此点, 后面散点会取该日或紧邻日)
+  // 新上市 / 生命周期事件标记日期也纳入横轴
   (marks||[]).forEach(function(mk){{ if(mk.date) dset[mk.date]=1 }})
+  (evmarks||[]).forEach(function(mk){{ if(mk.date) dset[mk.date]=1 }})
   var dates=Object.keys(dset).sort();
   var byDate=series.map(function(s){{
     var m={{}};
@@ -1016,6 +1161,29 @@ function lineOpt(series, names, gran, idxs, total, marks){{
         itemStyle:{{color:'#e67e22',borderColor:'#fff',borderWidth:1.2}}}});
     }}
   }}
+  // 清盘退出 / 吸收合并事件标记: 落在合计线上, 灰色/紫色菱形, 同日多只合并
+  if(evmarks && evmarks.length){{
+    var tm1=total && total.map ? total.map : null;
+    var evData=dates.filter(function(d){{ return evmarks.some(function(mk){{return mk.date===d}}) }})
+      .map(function(d){{
+        var mk=evmarks.filter(function(x){{return x.date===d}})[0];
+        var y=tm1 && tm1[d] ? tm1[d][0] : (function(){{
+          var ks=Object.keys(tm1||{{}}).sort();
+          for(var i=0;i<ks.length;i++){{ if(ks[i]>=d) return tm1[ks[i]][0] }}
+          return null;
+        }})();
+        if(y===null){{
+          var ks2=Object.keys(tm1||{{}}).sort();
+          for(var i=ks2.length-1;i>=0;i--){{ if(ks2[i]<=d) return {{value:[d, tm1[ks2[i]][0]], mk:mk}} }}
+        }}
+        return {{value:[d, y], mk:mk}};
+      }}).filter(function(p){{return p.value[1]!==null}});
+    if(evData.length){{
+      byDate.push({{name:'__生命周期', type:'scatter', yAxisIndex:hasTotal?1:0, z:9,
+        symbol:'diamond', symbolSize:11, data:evData,
+        itemStyle:{{color:'#7f8c8d',borderColor:'#fff',borderWidth:1.2}}}});
+    }}
+  }}
   // 叠加板块基准指数(右轴②, 独立缩放, 归一化起点=1.0); 每条指数独立颜色
   (idxs||[]).forEach(function(ix,ii){{
     var im={{}}; (ix.data||[]).forEach(function(p){{ im[p[0]]=p[1] }});
@@ -1041,6 +1209,18 @@ function lineOpt(series, names, gran, idxs, total, marks){{
             return '<div style="padding-left:10px;line-height:1.5">· '+f.code+' '+f.name+'（'+f.shares+'亿份）</div>';
           }}).join('');
           return '<div style="color:#e67e22;font-weight:bold">▲ '+mk.funds.length+' 只新上市并入</div>'+lis;
+        }}
+        if(p.seriesName==='__生命周期' && p.data && p.data.mk){{
+          var mk=p.data.mk;
+          var lis=mk.events.map(function(e){{
+            var head=e.type==='delist'
+              ? '<span style="color:#7f8c8d">▼ 清盘退出</span>'
+              : '<span style="color:#6c5ce7">⇄ 吸收合并</span>';
+            var txt=e.code+' '+e.name+(e.shares!=null?'（'+e.shares+'亿份）':'');
+            if(e.type==='merger') txt+=' → '+e.to+' '+(e.to_name||'')+' · 份额转换比例 '+e.ratio;
+            return '<div style="padding-left:10px;line-height:1.6">· '+head+' '+txt+'</div>';
+          }}).join('');
+          return '<div style="color:#5b6fa8;font-weight:bold">◆ 篮子生命周期事件</div>'+lis;
         }}
         var val=p.value;  // 合计线的数值(ECharts 会展平到 .value)
         if(val===null||val===undefined) return '';
@@ -1117,7 +1297,7 @@ function renderBlock(b, gran){{
     var allNames=ss.map(function(s){{return s.name}})
       .concat(total?[total.name]:[])
       .concat(idxs.map(function(ix){{return ix.name+'（右轴②=1）'}}));
-    c.setOption(lineOpt(ss,allNames,gran,idxs,total,b.new_listings||[]), true);
+    c.setOption(lineOpt(ss,allNames,gran,idxs,total,b.new_listings||[],b.events||[]), true);
   }}
 
 }}

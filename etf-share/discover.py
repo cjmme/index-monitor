@@ -11,8 +11,8 @@
      - 追加进 config.json 对应板块的 universe（fetch.py 下次即自动抓其份额）。
      - 抓该 ETF 的历史份额落盘（沪按交易日、深 fund_jjgm 分段），使其立即计入总份额与指标。
 
-覆盖板块（仅这 4 个有 universe，纳入后自动生效）：
-  hs300 沪深300 / zz500 中证500 / zz1000 中证1000 / cyb 创业板
+覆盖板块（仅这 5 个有 universe，纳入后自动生效）：
+  sz50 上证50 / hs300 沪深300 / zz500 中证500 / zz1000 中证1000 / cyb 创业板
 
 用法:
   python3 discover.py             # 发现即写入(台账+config+抓历史)
@@ -31,6 +31,8 @@ BASE = Path(__file__).parent
 CONF_PATH = BASE / "config.json"
 DATA_DIR = BASE / "data"
 LEDGER_PATH = DATA_DIR / "new_listings.json"
+EXIT_CAND_PATH = DATA_DIR / "exit_candidates.json"
+import events as _ev
 
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/88.0"}
 SSE_URL = "https://query.sse.com.cn/commonQuery.do"
@@ -42,6 +44,7 @@ F10_URL = "https://fundf10.eastmoney.com/jbgk_{code}.html"
 # 现有 universe 的跟踪标的高度统一(沪深300指数/中证500指数/中证1000指数/创业板指数(价格)),
 # 因此用精确等值匹配, 排除"沪深300红利指数""中证500低波动""300ESG"等主题/策略指数。
 TRACK_EXACT = {
+    "上证50指数": "sz50",
     "沪深300指数": "hs300",
     "中证500指数": "zz500",
     "中证1000指数": "zz1000",
@@ -49,7 +52,7 @@ TRACK_EXACT = {
     "创业板指数": "cyb",
 }
 # 名称粗筛关键词(仅减少查官网次数; 真正的归属由跟踪标的精确匹配决定)
-NAME_HINT = re.compile(r"300|500|1000|创业板")
+NAME_HINT = re.compile(r"50|300|500|1000|创业板")
 
 
 def is_lof(code, name):
@@ -164,6 +167,32 @@ def save_ledger(ledger):
     tmp.replace(LEDGER_PATH)
 
 
+def detect_exit_candidates(conf, all_market):
+    """已配置但当前两市 ETF 清单中均消失的品种 -> 待确认疑似退出（不自动改口径）。"""
+    if not all_market:  # 清单拉取失败时不判退出, 避免接口抖动误报
+        return []
+    registered = set(_ev.exit_map(_ev.load_events()))
+    out = []
+    for g in conf["groups"]:
+        for u in (g.get("universe") or g.get("funds") or []):
+            c = u["code"]
+            if c in all_market or c in registered:
+                continue
+            out.append({"code": c, "name": u.get("name", c), "group": g["key"],
+                        "detected": dt.date.today().isoformat()})
+    return out
+
+
+def save_exit_candidates(items):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = EXIT_CAND_PATH.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps({
+        "说明": "自动发现列出的疑似退出候选，需人工核实公告并登记 data/events.json 后才改统计口径。",
+        "items": items,
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(EXIT_CAND_PATH)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="只报告不写入")
@@ -188,6 +217,14 @@ def main():
         all_market[c] = {**v, "market": "sh"}
     for c, v in sz.items():
         all_market[c] = {**v, "market": "sz"}
+
+    # 疑似退出候选: 已配置但两市清单均消失, 只列待确认, 不自动改统计口径
+    exit_cand = detect_exit_candidates(conf, all_market)
+    if not args.dry_run:
+        save_exit_candidates(exit_cand)
+    if exit_cand:
+        print(f"      疑似退出待确认 {len(exit_cand)} 只："
+              + "、".join(f"{x['code']} {x['name']}" for x in exit_cand[:10]))
 
     print("[2/4] 名称粗筛 + 排除已有/已记账/LOF...")
     cand = []
