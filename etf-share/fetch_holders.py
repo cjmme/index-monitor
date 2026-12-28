@@ -6,8 +6,8 @@
   - 公告目录：天天基金 api.fund.eastmoney.com/f10/JJGG (type=3)
   - 报告正文：东财公告 PDF pdf.dfcfw.com/pdf/H2_{ID}_1.pdf
              （curl 下载，requests 会触发反爬 JS 挑战；pdftotext -layout 提取正文）
-筛选：持有人名称含 中央汇金 / 汇金 / 证金 / 中国证券金融 / 国新 / 诚通
-      或相关专项资管计划；仅保留「期末上市基金前十名持有人」表格中的记录。
+筛选：持有人名称含 中央汇金 / 汇金资管单一资产管理计划 / 证金 / 中国证券金融 /
+      国新 / 诚通；仅保留「期末上市基金前十名持有人」表格中的记录。
 增量：data/holders/index.json 记录已处理公告 ID 与解析结果，每日只查目录接口，
       仅新报告发布时才下载解析 PDF；无国家队记录的 ETF 不建 CSV。
 
@@ -42,8 +42,9 @@ UA = {"User-Agent": "Mozilla/5.0", "Referer": "https://fundf10.eastmoney.com/"}
 CN_NUM = {"零": 0, "〇": 0, "○": 0, "一": 1, "二": 2, "三": 3, "四": 4,
           "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
 REPORT_RE = re.compile(r"([0-9]{4}|[一二三四五六七八九零〇○0]{4})年(?:中期|半年度|年度)报告\s*$")
-NUM = re.compile(r"(\d[\d,]*\.\d{2})\s+(\d+\.\d{2,4})\s*$")
-KW = re.compile(r"(中央汇金|中国证券金融|中国国新|北京诚通|中国诚通|汇金|证金|国新|诚通)")
+NUM = re.compile(r"(\d[\d,]*\.\d{2})\s+(\d+\.\d{2,4})\s*%?\s*$")
+KW = re.compile(r"(中央汇金|中国证券金融|中国国新|北京诚通|中国诚通|"
+                r"汇金资管单一资产管理计划|证金|国新|诚通)")
 END = re.compile(r"(专项资产管理计划|集合资产管理计划|资产管理计划|资管计划|"
                  r"有限责任公司|股份有限公司|有限公司|控股集团|投资公司|"
                  r"信托计划|证券投资基金|计划|公司)")
@@ -108,9 +109,9 @@ def parse_holders(text):
         seg = seg[:30 + m.start()]
     lines = []
     for ln in seg.splitlines():
-        if "第 " in ln and "页 共" in ln:
+        if re.search(r"第\s*\d+\s*页\s*共\s*\d+\s*页", ln):
             continue
-        if "中期报告" in ln or "年度报告" in ln:
+        if "中期报告" in ln or "年度报告" in ln or "半年度报告" in ln:
             continue
         lines.append(ln.rstrip())
     hi = next((i for i, l in enumerate(lines) if "持有人名称" in l and "持有份额" in l), 0)
