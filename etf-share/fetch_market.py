@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""抓取全量 ETF 不复权日线行情 → data/market/{code}.csv
+"""抓取全量 ETF 不复权日线行情 + 单位净值/折溢价率 → data/market/{code}.csv
 
-口径（与净申购金额、放量倍数计算对齐）：
+口径（与净申购金额、放量倍数、折溢价分析对齐）：
   - close  : 不复权收盘价（腾讯 newfqkline/get 空复权参数，等价 fqt=0），
              可直接乘以 data/shares/{code}.csv 的真实份额算净申购金额（亿元）。
   - amount : 当日成交额（元，源为万元 ×10000），用于算相对近20日均值的放量倍数。
   - volume : 当日成交量（手，源口径，1手=100份）。
   - pct_chg: 涨跌幅（%），由相邻不复权 close 计算；份额折算日留空避免假跳变。
   - turnover: 换手率（%）。
+  - nav    : 单位净值（东财 pingzhongdata Data_netWorthTrend，真实未复权口径）。
+  - premium_rate: 折溢价率（%）= (close / nav - 1) × 100；份额折算日净值已折算而
+             二级市场次日才除权，当日口径不一致，留空避免假折溢价。
 
 覆盖范围：config.json 里所有 universe ∪ funds（当前 132 只，其中 6 个宽基
 universe 共 122 只）。日期轴与 data/shares/ 对齐（起点 2023-11-24）。
@@ -18,7 +21,9 @@ universe 共 122 只）。日期轴与 data/shares/ 对齐（起点 2023-11-24�
 """
 import argparse
 import csv
+import datetime
 import json
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -30,9 +35,12 @@ CONF = json.loads((BASE / "config.json").read_text(encoding="utf-8"))
 SHARES_DIR = BASE / "data" / "shares"
 MARKET_DIR = BASE / "data" / "market"
 API = "https://ifzq.gtimg.cn/appstock/app/newfqkline/get"
+NAV_API = "https://fund.eastmoney.com/pingzhongdata/{code}.js"
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0",
       "Referer": "https://gu.qq.com/"}
-FIELDS = ["date", "open", "high", "low", "close", "volume", "amount", "pct_chg", "turnover"]
+BJ_TZ = datetime.timezone(datetime.timedelta(hours=8))
+FIELDS = ["date", "open", "high", "low", "close", "volume", "amount", "pct_chg",
+          "turnover", "nav", "premium_rate"]
 
 
 def sym_of(code):
@@ -59,6 +67,30 @@ def adj_list(code):
     return [a for a in CONF.get("adjustments", []) if a.get("code") == code]
 
 
+def fetch_nav(code, retries=3):
+    """返回 {date: 单位净值}；x 为北京时间 00:00 毫秒时间戳，y 为单位净值。"""
+    for attempt in range(retries):
+        try:
+            r = requests.get(NAV_API.format(code=code),
+                             headers={"User-Agent": UA["User-Agent"]}, timeout=25)
+            m = re.search(r"var Data_netWorthTrend\s*=\s*(\[.*?\]);", r.text, re.S)
+            if m:
+                arr = json.loads(m.group(1))
+                out = {}
+                for x in arr:
+                    try:
+                        d = datetime.datetime.fromtimestamp(x["x"] / 1000, BJ_TZ).strftime("%Y-%m-%d")
+                        out[d] = float(x["y"])
+                    except (KeyError, TypeError, ValueError, OSError):
+                        continue
+                if out:
+                    return out
+        except Exception:
+            pass
+        time.sleep(0.4 * (attempt + 1))
+    return {}
+
+
 def fetch_one(code, axis, count, retries=3):
     """返回 {date: {...}}，仅保留 axis 内日期；不复权。"""
     sym = sym_of(code)
@@ -76,6 +108,7 @@ def fetch_one(code, axis, count, retries=3):
     else:
         return {}
 
+    navs = fetch_nav(code)
     axis_set = set(axis)
     adjs = adj_list(code)
     adj_dates = {a["date"] for a in adjs}
@@ -119,6 +152,11 @@ def fetch_one(code, axis, count, retries=3):
                     break
             row["pct_chg"] = round((row["close"] / base - 1) * 100, 3)
         prev_date, prev_close = d, row["close"]
+        nv = navs.get(d)
+        row["nav"] = nv if nv is not None else ""
+        # 份额折算日净值已折算、二级市场次日才除权，当日 close/nav 口径不一致，留空
+        row["premium_rate"] = (round((row["close"] / nv - 1) * 100, 3)
+                               if nv and d not in adj_dates else "")
         out[d] = row
     return out
 
@@ -172,7 +210,8 @@ def main():
             rs = list(csv.DictReader(open(p, encoding="utf-8")))
             if rs:
                 print("  sample", c, len(rs), rs[0]["date"], rs[0]["close"], rs[0]["amount"],
-                      "|", rs[-1]["date"], rs[-1]["close"], rs[-1]["amount"])
+                      "|", rs[-1]["date"], rs[-1]["close"], rs[-1]["amount"],
+                      "nav", rs[-1]["nav"], "prem", rs[-1]["premium_rate"])
 
 
 if __name__ == "__main__":
