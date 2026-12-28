@@ -147,20 +147,27 @@ def parse_holders(text):
             return rest[:em.end()]
         return None
 
+    # 关键词可能跨折行（如「中央汇」+「金资产管理…」），按全文拼接定位起始行
+    all_joined = "".join(clean.get(x, "") for x in range(len(lines)))
+    pos_line = []
+    for x in range(len(lines)):
+        pos_line.extend([x] * len(clean.get(x, "")))
+    kw_lines = sorted({pos_line[m.start()] for m in KW.finditer(all_joined)
+                       if not re.match(r"^(?:公司|责任公司|有限公司|理计划|管理计划)",
+                                       clean.get(pos_line[m.start()], ""))})
+
     # 以含关键词的折行名称块为中心，向上下补全机构名，再关联到对应的份额锚点
     by_anchor = {}
-    for j, s in clean.items():
-        km = KW.search(s)
-        if not km:
-            continue
+    for j in kw_lines:
         a = b = j
         for _ in range(4):
             if a - 1 < 0 or (a - 1) in anchor_rows or not clean.get(a - 1):
                 break
             if clean[a - 1].startswith("注"):
                 break
-            if full_end("".join(clean[x] for x in range(a, j + 1)),
-                        KW.search("".join(clean[x] for x in range(a, j + 1))).start()):
+            up = "".join(clean[x] for x in range(a, j + 1))
+            km_up = KW.search(up)
+            if km_up and full_end(up, km_up.start()):
                 break
             a -= 1
         crossed = 0
@@ -173,7 +180,8 @@ def parse_holders(text):
                 if crossed > 1:
                     break
             joined = "".join(clean[x] for x in range(a, nxt + 1))
-            if full_end(joined, KW.search(joined).start()):
+            km_j = KW.search(joined)
+            if km_j and full_end(joined, km_j.start()):
                 b = nxt
                 break
             b = nxt
