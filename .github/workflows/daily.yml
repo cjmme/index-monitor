@@ -89,11 +89,12 @@ jobs:
       - name: STEP2B 生成买卖点图表
         run: python3 trades/build.py
 
-      # ---- STEP2C: ETF份额追踪（先发现新上市ETF并入清单, 再抓份额/指数, 生成 dashboard）----
+      # ---- STEP2C: ETF份额追踪（先发现新上市ETF并入清单, 再抓份额/行情/指数, 生成 dashboard）----
       - name: STEP2C 生成ETF份额追踪页
         run: |
           python3 etf-share/discover.py     # 自动发现新上市宽基ETF -> 写台账 + 追加 config universe
           python3 etf-share/fetch.py
+          python3 etf-share/fetch_market.py # 不复权日线行情(fqt=0) -> data/market/{code}.csv
           python3 etf-share/fetch_index.py
           python3 etf-share/build.py
 
