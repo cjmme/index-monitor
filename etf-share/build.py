@@ -1119,8 +1119,8 @@ function lineOpt(series, names, gran, idxs, total, marks, evmarks){{
   (idxs||[]).forEach(function(ix){{ (ix.data||[]).forEach(function(p){{ dset[p[0]]=1 }}) }});
   if(total && total.map){{ Object.keys(total.map).forEach(function(d){{dset[d]=1}}) }}
   // 新上市 / 生命周期事件标记日期也纳入横轴
-  (marks||[]).forEach(function(mk){{ if(mk.date) dset[mk.date]=1 }})
-  (evmarks||[]).forEach(function(mk){{ if(mk.date) dset[mk.date]=1 }})
+  (marks||[]).forEach(function(mk){{ if(mk.date) dset[mk.date]=1 }});
+  (evmarks||[]).forEach(function(mk){{ if(mk.date) dset[mk.date]=1 }});
   var dates=Object.keys(dset).sort();
   var byDate=series.map(function(s){{
     var m={{}};
