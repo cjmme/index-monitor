@@ -373,23 +373,51 @@ def compute_stats(series_map):
     return rows
 
 
-def linear_fit(series):
-    """对净值序列做最小二乘线性拟合，返回 (拟合序列, R²)。"""
+def exp_nlls_fit(series, max_iter=30, tol=1e-10):
+    """对净值序列做非线性最小二乘指数拟合 y = a * exp(b * x)，返回 (拟合序列, R², 年化增长率)。"""
     x0 = series[0][0]
     xs = [(d - x0).days for d, _ in series]
     ys = [v for _, v in series]
     n = len(xs)
     mx = sum(xs) / n
     my = sum(ys) / n
+    # 初值：对数线性 OLS（ln(y) = ln(a) + b * x）
+    lny = [math.log(max(y, 1e-12)) for y in ys]
+    mlny = sum(lny) / n
     sxx = sum((x - mx) ** 2 for x in xs)
-    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
-    slope = sxy / sxx if sxx else 0.0
-    inter = my - slope * mx
-    fitted = [inter + slope * x for x in xs]
+    sxly = sum((x - mx) * (ly - mlny) for x, ly in zip(xs, lny))
+    b = sxly / sxx if sxx else 0.0
+    a = math.exp(mlny - b * mx)
+    # Gauss-Newton 迭代收敛
+    for _ in range(max_iter):
+        j00 = j01 = j11 = 0.0
+        g0 = g1 = 0.0
+        for x, y in zip(xs, ys):
+            e = math.exp(max(min(b * x, 500.0), -500.0))
+            yhat = a * e
+            r = y - yhat
+            j0 = e
+            j1 = yhat * x
+            j00 += j0 * j0
+            j01 += j0 * j1
+            j11 += j1 * j1
+            g0 += j0 * r
+            g1 += j1 * r
+        det = j00 * j11 - j01 * j01
+        if abs(det) < 1e-30:
+            break
+        da = (j11 * g0 - j01 * g1) / det
+        db = (-j01 * g0 + j00 * g1) / det
+        a += da
+        b += db
+        if abs(da) <= tol * (abs(a) + 1.0) and abs(db) <= tol * (abs(b) + 1.0):
+            break
+    fitted = [a * math.exp(max(min(b * x, 500.0), -500.0)) for x in xs]
     ss_res = sum((y - f) ** 2 for y, f in zip(ys, fitted))
     ss_tot = sum((y - my) ** 2 for y in ys)
     r2 = 1 - ss_res / ss_tot if ss_tot > 0 else 0.0
-    return fitted, r2
+    cagr = math.exp(b * 365.25) - 1
+    return fitted, r2, cagr
 
 
 # ---------------------------------------------------------------------------
@@ -478,7 +506,7 @@ var option = {
     axisLabel: { color: '#888', fontSize: 11 }
   },
   yAxis: {
-    type: 'log', min: 0.8, name: '净值（对数）', nameTextStyle: { color: '#888', fontSize: 11 },
+    type: 'value', name: '净值', nameTextStyle: { color: '#888', fontSize: 11 },
     splitLine: { lineStyle: { color: '#f0f0f0' } },
     axisLabel: { color: '#888', fontSize: 11 }
   },
@@ -563,13 +591,13 @@ def render_html(series_map, stats, out_path, inline=True):
 
     # 趋势拟合线
     if FIT_TARGET in series_map:
-        fitted, r2 = linear_fit(series_map[FIT_TARGET])
+        fitted, r2, cagr = exp_nlls_fit(series_map[FIT_TARGET])
         aligned = [None] * len(all_dates)
         s = series_map[FIT_TARGET]
         for (d, _), f in zip(s, fitted):
             aligned[index_of[d]] = round(f, 4)
         echarts_series.append({
-            "name": f"{FIT_TARGET} 趋势拟合 (R²={r2:.3f})", "type": "line",
+            "name": f"{FIT_TARGET} 趋势拟合 (R²={r2:.3f}, 年化{cagr*100:.1f}%)", "type": "line",
             "showSymbol": False, "data": aligned,
             "lineStyle": {"width": 1.6, "type": "dashed", "color": "#999"},
             "itemStyle": {"color": "#999"},
