@@ -11,8 +11,9 @@
      - 追加进 config.json 对应板块的 universe（fetch.py 下次即自动抓其份额）。
      - 抓该 ETF 的历史份额落盘（沪按交易日、深 fund_jjgm 分段），使其立即计入总份额与指标。
 
-覆盖板块（仅这 6 个有 universe，纳入后自动生效）：
-  sz50 上证50 / hs300 沪深300 / zz500 中证500 / zz1000 中证1000 / cyb 创业板 / kechuang 科创50
+覆盖板块（均含全量 universe，纳入后自动生效）：
+  6 宽基：sz50 上证50 / hs300 沪深300 / zz500 中证500 / zz1000 中证1000 / cyb 创业板 / kechuang 科创50
+  3 红利：hongli_zz 中证红利 / hongli_lv50 标普大盘红利低波50 / hongli_lv100 中证红利低波动100
 
 用法:
   python3 discover.py             # 发现即写入(台账+config+抓历史)
@@ -52,9 +53,12 @@ TRACK_EXACT = {
     "创业板指数(价格)": "cyb",
     "创业板指数": "cyb",
     "上证科创板50成份指数": "kechuang",
+    "中证红利指数": "hongli_zz",
+    "标普中国A股大盘红利低波50指数": "hongli_lv50",
+    "中证红利低波动100指数": "hongli_lv100",
 }
 # 名称粗筛关键词(仅减少查官网次数; 真正的归属由跟踪标的精确匹配决定)
-NAME_HINT = re.compile(r"50|300|500|1000|创业板")
+NAME_HINT = re.compile(r"50|300|500|1000|创业板|红利|低波|股息")
 
 
 def is_lof(code, name):

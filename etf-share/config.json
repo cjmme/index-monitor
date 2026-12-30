@@ -1,5 +1,5 @@
 {
-  "_说明": "ETF份额追踪品种配置。7 类宽基 ETF，每类 5 只展示(funds)；沪深300组额外含 universe=全量30只、中证500组=全量29只用于合计线。code=6位基金代码，market=sh(上交所)/sz(深交所)，name=图中简称。份额历史由 fetch.py 逐日抓取落盘到 data/shares/{code}.csv（每只一个文件，date,shares 两列）。indices=该板块可叠加的基准价格指数数组(code/name/source)，由 fetch_index.py 落盘到 data/index/{index.code}.csv，build.py 归一化后叠加在总图右轴、各自可开关；同一品种多只ETF共用一条指数，多品种则各配一条。",
+  "_说明": "ETF份额追踪品种配置。6 类宽基 ETF + 3 类红利 ETF（中证红利、红利低波50=标普中国A股大盘红利低波50、红利低波100），funds 为按最新金额规模排序的前5只展示代表(红利低波50仅2只)，universe 为该指数全量场内ETF用于合计线与共同篮子指标。code=6位基金代码，market=sh(上交所)/sz(深交所)，name=图中简称。份额历史由 fetch.py 逐日抓取落盘到 data/shares/{code}.csv（每只一个文件，date,shares 两列）。indices=该板块可叠加的基准价格指数数组(code/name/source)，由 fetch_index.py 落盘到 data/index/{index.code}.csv，build.py 归一化后叠加在总图右轴、各自可开关；同一品种多只ETF共用一条指数，多品种则各配一条。顶部概览卡片只展示6类宽基。",
   "history_days": 765,
   "adjustments": [
     {
@@ -11,7 +11,7 @@
     {
       "code": "159300",
       "date": "2024-06-24",
-      "ratio": 0.278890200,
+      "ratio": 0.2788902,
       "note": "富国沪深300ETF基金份额折算，比例来自正式折算公告（除权日2024-06-25）"
     },
     {
@@ -934,36 +934,58 @@
       "_universe说明": "全量跟踪上证科创板50成份指数(000688)的场内ETF共20只；funds为按最新季报基金资产规模排序的前5只代表；合计线按universe全量求和"
     },
     {
-      "key": "hongli",
-      "name": "红利 ETF",
+      "key": "hongli_zz",
+      "name": "中证红利 ETF",
       "color": "#922b21",
       "indices": [
         {
-          "code": "000015",
-          "name": "上证红利",
-          "source": "csindex"
-        },
-        {
           "code": "000922",
           "name": "中证红利",
-          "source": "csindex"
-        },
-        {
-          "code": "H30269",
-          "name": "中证红利低波",
           "source": "csindex"
         }
       ],
       "funds": [
         {
-          "code": "510880",
+          "code": "515180",
           "market": "sh",
-          "name": "红利ETF华泰柏瑞"
+          "name": "红利ETF易方达"
         },
         {
-          "code": "512890",
+          "code": "515080",
           "market": "sh",
-          "name": "红利低波ETF华泰柏瑞"
+          "name": "中证红利ETF招商"
+        },
+        {
+          "code": "159581",
+          "market": "sz",
+          "name": "红利ETF万家"
+        },
+        {
+          "code": "515890",
+          "market": "sh",
+          "name": "红利ETF博时"
+        },
+        {
+          "code": "159589",
+          "market": "sz",
+          "name": "红利ETF广发"
+        }
+      ],
+      "universe": [
+        {
+          "code": "159581",
+          "market": "sz",
+          "name": "红利ETF万家"
+        },
+        {
+          "code": "159589",
+          "market": "sz",
+          "name": "红利ETF广发"
+        },
+        {
+          "code": "515080",
+          "market": "sh",
+          "name": "中证红利ETF招商"
         },
         {
           "code": "515180",
@@ -971,16 +993,144 @@
           "name": "红利ETF易方达"
         },
         {
-          "code": "515450",
+          "code": "515890",
           "market": "sh",
-          "name": "红利低波ETF南方"
+          "name": "红利ETF博时"
         },
         {
-          "code": "563020",
+          "code": "560020",
           "market": "sh",
-          "name": "红利低波ETF易方达"
+          "name": "红利ETF汇添富"
         }
-      ]
+      ],
+      "_universe说明": "全量跟踪中证红利指数(000922)的场内ETF共6只；funds为按最新金额规模排序的前5只代表；合计线按universe全量求和",
+      "totals_start": "2023-11-24"
+    },
+    {
+      "key": "hongli_lv50",
+      "name": "红利低波50 ETF",
+      "color": "#b03a2e",
+      "indices": [
+        {
+          "code": "SPCLLHCP",
+          "name": "标普中国A股大盘红利低波50",
+          "source": "proxy515450"
+        }
+      ],
+      "funds": [
+        {
+          "code": "515450",
+          "market": "sh",
+          "name": "红利低波50ETF南方"
+        },
+        {
+          "code": "561450",
+          "market": "sh",
+          "name": "红利低波50ETF华泰柏瑞"
+        }
+      ],
+      "universe": [
+        {
+          "code": "515450",
+          "market": "sh",
+          "name": "红利低波50ETF南方"
+        },
+        {
+          "code": "561450",
+          "market": "sh",
+          "name": "红利低波50ETF华泰柏瑞"
+        }
+      ],
+      "_universe说明": "全量跟踪标普中国A股大盘红利低波50指数(SPCLLHCP.SPI)的场内ETF共2只；基准指数以515450不复权收盘价代理（价格指数同口径，标普指数国内公开日线不可得）",
+      "totals_start": "2023-11-24"
+    },
+    {
+      "key": "hongli_lv100",
+      "name": "红利低波100 ETF",
+      "color": "#a04000",
+      "indices": [
+        {
+          "code": "930955",
+          "name": "中证红利低波动100",
+          "source": "csindex"
+        }
+      ],
+      "funds": [
+        {
+          "code": "159307",
+          "market": "sz",
+          "name": "红利低波100ETF博时"
+        },
+        {
+          "code": "159549",
+          "market": "sz",
+          "name": "红利低波ETF天弘"
+        },
+        {
+          "code": "515100",
+          "market": "sh",
+          "name": "红利低波100ETF景顺"
+        },
+        {
+          "code": "512490",
+          "market": "sh",
+          "name": "红利低波100ETF华安"
+        },
+        {
+          "code": "560520",
+          "market": "sh",
+          "name": "红利低波100ETF大成"
+        }
+      ],
+      "universe": [
+        {
+          "code": "159083",
+          "market": "sz",
+          "name": "红利低波100ETF嘉实"
+        },
+        {
+          "code": "159228",
+          "market": "sz",
+          "name": "红利低波ETF长城"
+        },
+        {
+          "code": "159307",
+          "market": "sz",
+          "name": "红利低波100ETF博时"
+        },
+        {
+          "code": "159549",
+          "market": "sz",
+          "name": "红利低波ETF天弘"
+        },
+        {
+          "code": "512490",
+          "market": "sh",
+          "name": "红利低波100ETF华安"
+        },
+        {
+          "code": "515100",
+          "market": "sh",
+          "name": "红利低波100ETF景顺"
+        },
+        {
+          "code": "515480",
+          "market": "sh",
+          "name": "红利低波100ETF南方"
+        },
+        {
+          "code": "560520",
+          "market": "sh",
+          "name": "红利低波100ETF大成"
+        },
+        {
+          "code": "560720",
+          "market": "sh",
+          "name": "红利低波100ETF工银"
+        }
+      ],
+      "_universe说明": "全量跟踪中证红利低波动100指数(930955)的场内ETF共9只；funds为按最新金额规模排序的前5只代表；合计线按universe全量求和",
+      "totals_start": "2023-11-24"
     },
     {
       "key": "youse",

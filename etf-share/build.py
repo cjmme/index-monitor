@@ -243,7 +243,7 @@ def build_totals(blocks, series):
                 common = set(core_maps[0])
                 for m in core_maps[1:]:
                     common &= set(m)
-                start = min(common) if common else None
+                start = b.get("totals_start") or (min(common) if common else None)
                 if not start:
                     per[gran] = []
                     continue
@@ -430,7 +430,8 @@ def build():
     # 展示线单独裁到该起点以与其他板块一致, 不动 all_dates/合计线(避免core篮子阈值漂移)。
     sh_dates = [d for c in SHARES if c.startswith(("5", "6")) for d in SHARES[c]]
     global_start = min(sh_dates) if sh_dates else (all_dates[0] if all_dates else None)
-    aligned_fund_codes = {f["code"] for g in CONF["groups"] if g["key"] in ("cyb", "zz1000")
+    aligned_fund_codes = {f["code"] for g in CONF["groups"]
+                          if g["key"] in ("cyb", "zz1000", "hongli_zz", "hongli_lv100")
                           for f in g.get("funds", [])}
     last_date = all_dates[-1]
     alert_html = audit_missing(codes)
@@ -582,6 +583,7 @@ def build():
             "cards": cards, "funds": funds,
             "index_list": idx_list,
             "universe_codes": [u["code"] for u in g.get("universe", [])],
+            "totals_start": g.get("totals_start"),
             "universe_size": len([u for u in g.get("universe", []) if u["code"] not in EXITS])
                              or len(funds),
             "new_listings": new_listing_points(g),
@@ -894,10 +896,11 @@ def render(blocks, series, last_date, index_series=None, index_meta=None, totals
             return f'<span class="st-intense {cls}">{lab}{word} P{val}</span>'
         return '<span class="ov-na">—</span>'
 
+    # 顶部概览卡片只保留 6 类宽基（红利三组与有色不进入概览，避免卡片挤出 6 列网格）
+    OVERVIEW_KEYS = ("sz50", "hs300", "zz500", "zz1000", "cyb", "kechuang")
     ov_cards = []
     for b in blocks:
-        # 概览只收录有全量 universe 的宽基板块; 仅有展示用代表 ETF 的板块不列入
-        if not b.get("universe_codes"):
+        if b["key"] not in OVERVIEW_KEYS:
             continue
         st = b.get("status") or {}
         label = st.get("label")
@@ -953,6 +956,12 @@ def render(blocks, series, last_date, index_series=None, index_meta=None, totals
         adj_note_html = (f'<div class="adjnote">份额口径：已按正式方案的份额折算比例对发生份额合并/拆分的 ETF 做复权'
                          f'（折算日前的份额按比例调整，使曲线连续可比）；涉及 {detail}。'
                          f'清盘退出与吸收合并按顶部事件台账做篮子缩容校正，原始历史数据完整保留。</div>')
+    proxy_note_html = ""
+    if any(sp.get("source", "").startswith("proxy")
+           for g in CONF["groups"] for sp in g.get("indices", [])):
+        proxy_note_html = ('<div class="adjnote">基准指数口径：标普中国A股大盘红利低波50指数'
+                           '(SPCLLHCP.SPI) 无国内公开日线接口，以 515450 不复权收盘价代理'
+                           '（同为价格口径，仅含正常跟踪误差）。</div>')
 
     return f"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1077,7 +1086,7 @@ h1{{font-size:20px;text-align:center;color:#111;margin-bottom:4px}}
 {event_banner_html()}
 <h1>ETF 份额追踪</h1>
 <div class="sub">沪深交易所 · 基金规模（清算后数据）　|　数据更新：{last_date}</div>
-{adj_note_html}
+{adj_note_html}{proxy_note_html}
 {overview_html}
 {body}
 <script>
