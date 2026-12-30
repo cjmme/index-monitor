@@ -12,7 +12,10 @@
 """
 import sys
 import csv
+import base64
 import json
+import random
+import string
 import time
 import urllib.request
 import urllib.parse
@@ -110,6 +113,77 @@ def fetch_cnindex(code, start_date, end_date, retries=3):
     raise RuntimeError(f"cnindex {code} 失败: {last}")
 
 
+SOUTHERN_API = "https://wap.southernfund.com/nffund/nfEStationNewWechat/OC065"
+SOUTHERN_KEY = b"tkeynfjj08282016"
+
+
+def _southern_sign(reqrandom):
+    """前端固定密钥 AES-128-CBC(key=iv) 加密 16 位 reqrandom 后 base64。
+    优先 cryptography，缺失时用系统 openssl，均不引入额外 pip 依赖。"""
+    raw = reqrandom.encode()
+    pad = 16 - len(raw) % 16       # PKCS7: 16 字节整块需再补一整块
+    raw += bytes([pad]) * pad
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        enc = Cipher(algorithms.AES(SOUTHERN_KEY), modes.CBC(SOUTHERN_KEY)).encryptor()
+        return base64.b64encode(enc.update(raw) + enc.finalize()).decode()
+    except ImportError:
+        import subprocess
+        h = SOUTHERN_KEY.hex()
+        out = subprocess.check_output(
+            ["openssl", "enc", "-aes-128-cbc", "-K", h, "-iv", h, "-nopad"], input=raw)
+        return base64.b64encode(out).decode()
+
+
+def fetch_southern_sp(code, start_date, end_date, retries=3):
+    """标普中国A股大盘红利低波50指数(SPCLLHCP.SPI) 真实价格指数点位：
+    南方基金官方「红利温度计」历史接口 OC065，日频，2020-01 起。
+    index_num 为价格指数点位（非全收益），与 Yahoo ^SPCLLHCP / FT 交叉校验一致。
+    """
+    headers = {
+        "User-Agent": ("Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) "
+                       "AppleWebKit/605.1.15 Version/16.0 Mobile/15E148 Safari/604.1"),
+        "Referer": "https://wap.southernfund.com/new/",
+        "Origin": "https://wap.southernfund.com",
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Accept": "application/json",
+    }
+    s = f"{start_date[:4]}-{start_date[4:6]}-{start_date[6:8]}"
+    e = f"{end_date[:4]}-{end_date[4:6]}-{end_date[6:8]}"
+    last = None
+    for a in range(retries):
+        try:
+            rr = "".join(random.choices(string.digits + string.ascii_uppercase, k=16))
+            form = urllib.parse.urlencode({
+                "function": "OC065",
+                "reqrandom": rr, "reqtoken": _southern_sign(rr),
+                "platform": "mweb", "channel": "mweb", "clientversion": "77210",
+                "devicetype": "", "udid": "", "uuid": "", "aid": "9W6YVNWAW5KJDOYR",
+                "pn": "bonusThermometer/Index", "type": "4", "index_code": "SPCLLHCP.SPI",
+            }).encode()
+            req = urllib.request.Request(SOUTHERN_API, data=form, headers=headers, method="POST")
+            with urllib.request.urlopen(req, timeout=30) as r:
+                j = json.loads(r.read().decode("utf-8", "ignore"))
+            if j.get("code") != "ETS-5BP0000":
+                raise RuntimeError(f"业务码异常 {j.get('code')} {j.get('message', '')}")
+            out = {}
+            for row in j.get("historyTemperature") or []:
+                raw_d = str(row.get("trade_date") or "")
+                v = row.get("index_num")
+                if len(raw_d) != 8 or v in (None, ""):
+                    continue
+                d = f"{raw_d[:4]}-{raw_d[4:6]}-{raw_d[6:8]}"
+                if s <= d <= e:
+                    out[d] = round(float(v), 4)
+            if not out:
+                raise RuntimeError("接口返回区间内无有效点位")
+            return out
+        except Exception as exc:
+            last = exc
+            time.sleep(1.0 * (a + 1))
+    raise RuntimeError(f"southern_sp {code} 失败: {last}")
+
+
 def fetch_proxy_515450(code, start_date, end_date, retries=3):
     """标普中国A股大盘红利低波50指数(SPCLLHCP) 的代理基准：
     国内公开日线接口不可得，用 515450 不复权收盘价（同为价格口径）代替。
@@ -167,6 +241,8 @@ def main():
                 (dt.date.fromisoformat(max(hist)) - dt.timedelta(days=INCREMENT_DAYS)).strftime("%Y%m%d"))
             if src == "cnindex":
                 fn = fetch_cnindex
+            elif src == "southern_sp":
+                fn = fetch_southern_sp
             elif src.startswith("proxy"):
                 fn = fetch_proxy_515450
             else:

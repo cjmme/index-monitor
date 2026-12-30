@@ -1014,7 +1014,7 @@
         {
           "code": "SPCLLHCP",
           "name": "标普中国A股大盘红利低波50",
-          "source": "proxy515450"
+          "source": "southern_sp"
         }
       ],
       "funds": [
@@ -1041,7 +1041,7 @@
           "name": "红利低波50ETF华泰柏瑞"
         }
       ],
-      "_universe说明": "全量跟踪标普中国A股大盘红利低波50指数(SPCLLHCP.SPI)的场内ETF共2只；基准指数以515450不复权收盘价代理（价格指数同口径，标普指数国内公开日线不可得）",
+      "_universe说明": "全量跟踪标普中国A股大盘红利低波50指数(SPCLLHCP.SPI)的场内ETF共2只；基准指数为南方基金官方红利温度计提供的真实价格指数日线(index_num)，与Yahoo/FT校验一致",
       "totals_start": "2023-11-24"
     },
     {
