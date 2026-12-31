@@ -373,51 +373,50 @@ def compute_stats(series_map):
     return rows
 
 
-def exp_nlls_fit(series, max_iter=30, tol=1e-10):
-    """对净值序列做非线性最小二乘指数拟合 y = a * exp(b * x)，返回 (拟合序列, R², 年化增长率)。"""
+def exp_fit(series):
+    """对归一化净值序列做非线性最小二乘指数拟合 y = A·e^(k·t)（t 为距起点年数）。
+
+    直接在净值(线性)空间最小化绝对残差平方 Σ(yi - A·e^(k·ti))²；
+    与「取 ln 后线性最小二乘」(最小化相对误差、偏重早期低净值) 不同。
+    给定 k 时 A 有闭式解，故只需一维搜索 k（黄金分割），无第三方依赖。
+    返回 (拟合净值序列, R²)，R² 同样在线性空间计算。
+    """
     x0 = series[0][0]
-    xs = [(d - x0).days for d, _ in series]
+    xs = [(d - x0).days / 365.25 for d, _ in series]
     ys = [v for _, v in series]
     n = len(xs)
-    mx = sum(xs) / n
-    my = sum(ys) / n
-    # 初值：对数线性 OLS（ln(y) = ln(a) + b * x）
-    lny = [math.log(max(y, 1e-12)) for y in ys]
-    mlny = sum(lny) / n
-    sxx = sum((x - mx) ** 2 for x in xs)
-    sxly = sum((x - mx) * (ly - mlny) for x, ly in zip(xs, lny))
-    b = sxly / sxx if sxx else 0.0
-    a = math.exp(mlny - b * mx)
-    # Gauss-Newton 迭代收敛
-    for _ in range(max_iter):
-        j00 = j01 = j11 = 0.0
-        g0 = g1 = 0.0
-        for x, y in zip(xs, ys):
-            e = math.exp(max(min(b * x, 500.0), -500.0))
-            yhat = a * e
-            r = y - yhat
-            j0 = e
-            j1 = yhat * x
-            j00 += j0 * j0
-            j01 += j0 * j1
-            j11 += j1 * j1
-            g0 += j0 * r
-            g1 += j1 * r
-        det = j00 * j11 - j01 * j01
-        if abs(det) < 1e-30:
-            break
-        da = (j11 * g0 - j01 * g1) / det
-        db = (-j01 * g0 + j00 * g1) / det
-        a += da
-        b += db
-        if abs(da) <= tol * (abs(a) + 1.0) and abs(db) <= tol * (abs(b) + 1.0):
-            break
-    fitted = [a * math.exp(max(min(b * x, 500.0), -500.0)) for x in xs]
-    ss_res = sum((y - f) ** 2 for y, f in zip(ys, fitted))
-    ss_tot = sum((y - my) ** 2 for y in ys)
-    r2 = 1 - ss_res / ss_tot if ss_tot > 0 else 0.0
-    cagr = math.exp(b * 365.25) - 1
-    return fitted, r2, cagr
+    mean_y = sum(ys) / n
+    ss_tot = sum((y - mean_y) ** 2 for y in ys)
+
+    def profile(k):
+        e = [math.exp(k * x) for x in xs]
+        den = sum(v * v for v in e)
+        A = sum(y * v for y, v in zip(ys, e)) / den if den else 0.0
+        ss_res = sum((y - A * v) ** 2 for y, v in zip(ys, e))
+        return ss_res, A, e
+
+    # 用对数线性化斜率作搜索区间参考，避免固定区间在高/低增长品种上失效
+    log_ys = [math.log(y) for y in ys if y > 0]
+    mean_x = sum(xs) / n
+    mean_log = sum(log_ys) / len(log_ys)
+    sxx = sum((x - mean_x) ** 2 for x in xs)
+    k0 = (sum((x - mean_x) * (ly - mean_log) for x, ly in zip(xs, log_ys)) / sxx
+          if sxx else 0.08)
+    lo, hi = min(-0.02, k0 - 0.10), max(0.25, k0 + 0.10)
+    gr = (math.sqrt(5) - 1) / 2
+    a, b = lo, hi
+    c, d = b - gr * (b - a), a + gr * (b - a)
+    for _ in range(100):
+        if profile(c)[0] < profile(d)[0]:
+            b = d
+        else:
+            a = c
+        c, d = b - gr * (b - a), a + gr * (b - a)
+    k = (a + b) / 2
+    _, A, e = profile(k)
+    fitted = [A * v for v in e]
+    r2 = 1 - sum((y - f) ** 2 for y, f in zip(ys, fitted)) / ss_tot if ss_tot > 0 else 0.0
+    return fitted, r2
 
 
 # ---------------------------------------------------------------------------
@@ -457,7 +456,7 @@ __ECHARTS_JS__
 <div class="wrap">
   <div class="card">
     <h1>__TITLE__</h1>
-    <div class="sub">起点 __START_LABEL__ = 1.0 · 数据截至 __END_LABEL__ · 全收益指数（含分红再投资）</div>
+    <div class="sub">起点 __START_LABEL__ = 0% · 数据截至 __END_LABEL__ · 全收益指数（含分红再投资）</div>
     <div id="chart"></div>
     <p class="tip">点击图例可显隐曲线；手势/滚轮缩放，下方滑块可拖动时间窗；右上角可下载 PNG。</p>
   </div>
@@ -489,26 +488,26 @@ var option = {
         var p = ps[i];
         if (p.value === null || p.value === undefined) continue;
         var v = (typeof p.value === 'object') ? p.value[1] : p.value;
-        var pct = (v - 1) * 100;
-        var cls = pct >= 0 ? 'up' : 'down';
-        html += '<br/>' + p.marker + p.seriesName + '：净值 ' +
-                Number(v).toFixed(3) + '（<span class="' + cls + '">' +
-                (pct >= 0 ? '+' : '') + pct.toFixed(1) + '%</span>）';
+        var cls = v >= 0 ? 'up' : 'down';
+        html += '<br/>' + p.marker + p.seriesName + '：<span class="' + cls + '">' +
+                (v >= 0 ? '+' : '') + Number(v).toFixed(1) + '%</span>';
       }
       return html;
     }
   },
-  legend: { top: 0, itemGap: 14, textStyle: { fontSize: 12 } },
+  legend: { top: 0, itemGap: 14, textStyle: { fontSize: 12 }, data: __LEGEND__ },
   grid: { left: 56, right: 230, top: 48, bottom: 78 },
   xAxis: {
     type: 'category', data: __DATES__, boundaryGap: false,
     axisLine: { lineStyle: { color: '#ccc' } },
-    axisLabel: { color: '#888', fontSize: 11 }
+    axisLabel: { color: '#888', fontSize: 11, rotate: 40, hideOverlap: true }
   },
   yAxis: {
-    type: 'value', name: '净值', nameTextStyle: { color: '#888', fontSize: 11 },
+    type: 'value', name: '累计收益率（线性）', nameTextStyle: { color: '#888', fontSize: 11 },
+    min: function (v) { return Math.floor(v.min / 50) * 50; },
+    max: function (v) { return Math.ceil(v.max / 50) * 50; },
     splitLine: { lineStyle: { color: '#f0f0f0' } },
-    axisLabel: { color: '#888', fontSize: 11 }
+    axisLabel: { color: '#888', fontSize: 11, formatter: '{value}%' }
   },
   dataZoom: [
     { type: 'inside', start: 0, end: 100 },
@@ -517,6 +516,7 @@ var option = {
       textStyle: { color: '#888', fontSize: 10 } }
   ],
   toolbox: { right: 12, top: 0, feature: { saveAsImage: { title: '保存图片' }, restore: { title: '重置' } } },
+  graphic: __FIT_GRAPHIC__,
   series: series
 };
 chart.setOption(option);
@@ -556,7 +556,7 @@ def render_html(series_map, stats, out_path, inline=True):
             continue
         aligned = [None] * len(all_dates)
         for d, v in series_map[name]:
-            aligned[index_of[d]] = round(v, 4)
+            aligned[index_of[d]] = round((v - 1) * 100, 2)
         # 折线右端的彩色边框标签框：文案含总收益/年化，边框+文字用曲线同色。
         # 末端位置=最终净值，起点与终点日期一致时净值序=年化序，天然自上而下按年化排列。
         st = next((r for r in stats if r["name"] == name), None)
@@ -589,19 +589,28 @@ def render_html(series_map, stats, out_path, inline=True):
             "data": aligned,
         })
 
-    # 趋势拟合线
+    # 非线性最小二乘指数拟合线 y = A·e^(k·t)（仅在右下角标注 R²，不进图例）
+    fit_graphic = []
     if FIT_TARGET in series_map:
-        fitted, r2, cagr = exp_nlls_fit(series_map[FIT_TARGET])
+        fitted, r2 = exp_fit(series_map[FIT_TARGET])
         aligned = [None] * len(all_dates)
         s = series_map[FIT_TARGET]
         for (d, _), f in zip(s, fitted):
-            aligned[index_of[d]] = round(f, 4)
+            aligned[index_of[d]] = round((f - 1) * 100, 2)
         echarts_series.append({
-            "name": f"{FIT_TARGET} 趋势拟合 (R²={r2:.3f}, 年化{cagr*100:.1f}%)", "type": "line",
-            "showSymbol": False, "data": aligned,
-            "lineStyle": {"width": 1.6, "type": "dashed", "color": "#999"},
-            "itemStyle": {"color": "#999"},
+            "name": f"{FIT_TARGET} 指数拟合", "type": "line",
+            "showSymbol": False, "sampling": "lttb", "z": 3, "data": aligned,
+            "lineStyle": {"width": 1.5, "type": "dotted", "color": "#333"},
+            "itemStyle": {"color": "#333"},
         })
+        fit_graphic = [{
+            "type": "text", "right": 240, "bottom": 92, "silent": True,
+            "style": {
+                "text": f"R² = {r2:.4f}\n长期趋势拟合线（{FIT_TARGET}全收益）",
+                "textAlign": "right", "fill": "#555", "lineHeight": 18,
+                "font": "12px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif",
+            },
+        }]
 
     rows_html = ""
     for r in stats:
@@ -619,12 +628,15 @@ def render_html(series_map, stats, out_path, inline=True):
         parts = [f"{x['name']}（截至 {x['as_of']}）" for x in STALE]
         stale_note = ' · <span style="color:#d24b4b">快照：' + "、".join(parts) + "</span>"
 
-    title = f"A 股 {len(stats)} 个「值得」指数（全收益视角）"
+    title = "A 股 六大「值得」指数（全收益视角）"
+    legend_names = [c["name"] for c in INDICES if c["name"] in series_map]
     html = (HTML_TEMPLATE
             .replace("__ECHARTS_JS__", echarts_js(inline=inline))
             .replace("__TITLE__", title)
             .replace("__SERIES_JSON__", json.dumps(echarts_series, ensure_ascii=False))
             .replace("__COLORS__", json.dumps([c["color"] for c in INDICES], ensure_ascii=False))
+            .replace("__LEGEND__", json.dumps(legend_names, ensure_ascii=False))
+            .replace("__FIT_GRAPHIC__", json.dumps(fit_graphic, ensure_ascii=False))
             .replace("__DATES__", json.dumps(date_strings))
             .replace("__ROWS__", rows_html)
             .replace("__GEN_TIME__", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
