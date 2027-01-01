@@ -133,56 +133,6 @@ def fetch_sse_day(date_iso, want_codes, retries=2):
     return {}
 
 
-def fetch_szse_snapshot(retries=2):
-    """抓深交所当前份额快照。返回 ({code: 份额(份)}, 统计日期)。失败返回 ({}, None)。"""
-    # 先取基金列表(分页), 找到目标代码的 dqgm 链接参数
-    h = {**UA, "Referer": "https://fund.szse.cn/marketdata/fundslist/index.html"}
-    params = {"SHOWTYPE": "JSON", "CATALOGID": "1000_lf", "TABKEY": "tab1",
-              "random": "0.5", "PAGENO": "1", "PAGESIZE": "2000"}
-    for attempt in range(retries):
-        try:
-            r = requests.get(SZSE_URL, params=params, headers=h, timeout=25)
-            blocks = r.json()
-            data = []
-            subname = ""
-            for blk in blocks:
-                data.extend(blk.get("data") or [])
-                subname = blk.get("metadata", {}).get("subname") or subname
-            out = {}
-            for row in data:
-                m = re.search(r"a-param='([^']+)'", str(row.get("dqgm", "")))
-                code_m = re.search(r"(\d{6})", str(row.get("sys_key", "")))
-                if not m or not code_m:
-                    continue
-                code = code_m.group(1)
-                # dqgm 的 a-param 是相对路径, 二次取数
-                try:
-                    q = requests.get("https://fund.szse.cn/api/report/" + m.group(1).lstrip("/"),
-                                     headers=h, timeout=15).json()
-                    val = None
-                    for blk in q:
-                        dd = blk.get("data") or []
-                        if dd:
-                            for k, v in dd[0].items():
-                                if "规模" in k or "份额" in k:
-                                    try:
-                                        val = float(str(v).replace(",", ""))
-                                        break
-                                    except (ValueError, TypeError):
-                                        pass
-                        if val is not None:
-                            break
-                    if val is not None:
-                        out[code] = val
-                except Exception:
-                    continue
-            return out, subname
-        except Exception:
-            if attempt + 1 < retries:
-                time.sleep(1.5)
-    return {}, None
-
-
 def fetch_szse_history(code, start=None, end=None, retries=4):
     """深交所基金规模历史(官方): CATALOGID=fund_jjgm, txtDm=6位代码。
 

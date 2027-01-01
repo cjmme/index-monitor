@@ -45,10 +45,6 @@ RALLY_STATE_FILE = BASE.parent / "rally" / "data" / "state.json"
 REPORTS = BASE / "reports"
 
 
-def ep_id(ep):
-    return f"{ep['idx']}@{ep['peak_date']}"
-
-
 def load_state():
     if STATE_FILE.exists():
         return json.loads(STATE_FILE.read_text(encoding="utf-8"))

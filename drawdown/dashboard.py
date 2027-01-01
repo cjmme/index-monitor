@@ -64,13 +64,6 @@ def update_snapshot(rows, state):
 
 
 
-def _n(x):
-    """数值格式化：统一保留 2 位小数（整数位不补多余的 0）。"""
-    if x is None:
-        return "—"
-    return f"{round(float(x), 2):,.2f}".rstrip("0").rstrip(".") if abs(float(x)) < 1e12 else "—"
-
-
 def _mon_band(low, peak):
     """监控行所处回撤档位：返回 0/50/60/70/80（未跌破50%返回0）。
     口径与「最大跌幅」列保持一致：用该轮最低点对最高点计算，而非今日点位。"""

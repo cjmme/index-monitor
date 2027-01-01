@@ -25,7 +25,6 @@ BASE = Path(__file__).parent
 ROOT = BASE.parent
 CONF = json.loads((BASE / "config.json").read_text(encoding="utf-8"))
 DATA_DIR = BASE / "data" / "shares"
-QUARTER_DIR = BASE / "data" / "quarterly"
 INDEX_DIR = BASE / "data" / "index"
 INDEX_WEIGHT_DIR = BASE / "data" / "index_weight"
 
@@ -87,30 +86,6 @@ VALID = _ev.valid_view(SHARES, EVENTS)  # 合计线 + 共同篮子指标视图�
 RATIO_CHECKS = _ev.verify_ratios(SHARES, EVENTS, CONF.get("adjustments", []))
 
 
-def load_quarter():
-    """读 data/quarterly/*.csv → {code: {date: 份额(份)}}（季度末总份额）。"""
-    out = {}
-    if not QUARTER_DIR.exists():
-        return out
-    for p in sorted(QUARTER_DIR.glob("*.csv")):
-        m = {}
-        with p.open(newline="", encoding="utf-8") as f:
-            for row in csv.DictReader(f):
-                try:
-                    m[row["date"]] = float(row["shares"])
-                except (ValueError, TypeError, KeyError):
-                    continue
-        out[p.stem] = m
-    return out
-
-
-# 季度CSV(天天基金, 2011年起)曾用于给创业板5只展示ETF补早期历史, 并用虚线拼接季度+日线。
-# 现该5只已全部补齐日频份额(2023-10起, 777个交易日), 季度拼接不再需要:
-# 它会让2023-10之前只剩稀疏季度点且强制虚线, 与"统一纯日频实线"口径不符, 故停用。
-# 保留 load_quarter() 与 data/quarterly/ 备查, 未来若需恢复改回 load_quarter() 即可。
-QUARTER = {}  # 曾为 load_quarter(); 创业板已全量日频, 停用季度拼接
-
-
 def load_index():
     """读 data/index/{key}.csv → {key: {date: 指数收盘点位}}（价格指数）。"""
     out = {}
@@ -166,13 +141,6 @@ def fmt_share(v):
     return f"{v/1e8:,.2f}"
 
 
-def fmt_delta(v):
-    if v is None:
-        return "—"
-    s = f"{v/1e8:+,.2f}"
-    return s
-
-
 def resample(pts, gran):
     """按周/月/季聚合: 取每个周期最后一个交易日的份额(期末值), 连成线。
     pts: [[date, 亿份], ...] 已按日期升序。返回同格式。"""
@@ -203,16 +171,14 @@ def build_totals(blocks, series):
          - 起点 = 基准篮子全部齐全的第一天（保留 2023 起的长历史）；
          - 每个日期的合计 = 当天「所有有数据的 universe ETF」之和，
            深市短历史 ETF 在数据齐备后自动并入尾部，口径前后略有差异但趋势连续。
-    - 返回 {key: {gran: [[date, norm, actual_yi], ...], '_dashed': bool}}
+    - 返回 {key: {gran: [[date, norm, actual_yi], ...]}}
       norm=归一值(右轴), actual_yi=当日实际合计亿份(tooltip 用)。
-    - 创业板(有季度CSV)在 day/week/month 把季度点并入各只序列后再对齐求和。
     """
     totals = {}
     for b in blocks:
         funds = [f["code"] for f in b["funds"]]
         universe = b.get("universe_codes") or funds  # 全量篮子（若有）否则退回 funds
         use_universe = bool(b.get("universe_codes"))
-        has_q = any(c in QUARTER for c in universe)
         # 基准篮子: 全量模式下取长历史 ETF 定起点；否则用全部
         if use_universe:
             lens = {c: len(series.get(c, {}).get("day", [])) for c in universe}
@@ -226,10 +192,6 @@ def build_totals(blocks, series):
             maps = []
             for c in universe:
                 m = {d: v for d, v in series.get(c, {}).get(gran, [])}
-                if gran != "quarter" and c in QUARTER:
-                    for d, v in series.get(c, {}).get("quarter", []):
-                        if d not in m:
-                            m[d] = v  # 季度历史采样点补齐早期
                 maps.append((c, m))
             maps = [(c, m) for c, m in maps if m]
             if not maps:
@@ -264,7 +226,6 @@ def build_totals(blocks, series):
             base = sums[0][1] if sums else 0
             per[gran] = ([[d, round(v / base, 4), v] for d, v in sums]
                          if base and base > 0 else [])
-        per["_dashed"] = has_q
         totals[b["key"]] = per
     return totals
 
@@ -452,16 +413,11 @@ def build():
             # 与其他板块展示线口径一致(数据本身保留, 仅前端展示裁剪)。
             if c in aligned_fund_codes and global_start:
                 daily = [p for p in daily if p[0] >= global_start]
-            # 季度: 有季度CSV(创业板5只)直接用; 其余从日线resample出季末点
-            if c in QUARTER and c not in (cuts or {}):
-                quarter = [[d, round(v / 1e8, 4)] for d, v in sorted(QUARTER[c].items())]
-            else:
-                quarter = resample(daily, "quarter")
             out[c] = {
                 "day": daily,
                 "week": resample(daily, "week"),
                 "month": resample(daily, "month"),
-                "quarter": quarter,
+                "quarter": resample(daily, "quarter"),
             }
         return out
 
@@ -743,7 +699,6 @@ def render(blocks, series, last_date, index_series=None, index_meta=None, totals
           '<\\/script>\');}</script>')
 
     payload = json.dumps({"blocks": blocks, "series": series,
-                          "qcodes": sorted(QUARTER),
                           "index_series": index_series or {},
                           "index_meta": index_meta or {},
                           "totals": totals or {}},
@@ -1189,21 +1144,20 @@ function lineOpt(series, names, gran, idxs, total, marks, evmarks){{
   var byDate=series.map(function(s){{
     var m={{}};
     (s.data||[]).forEach(function(p){{ m[p[0]]=p[1] }});
-    // dashed=true: 创业板在日/周/月下的季度+日线拼接, 用虚线且跨缺口相连
     return {{name:s.name, type:'line', data:dates.map(function(d){{return m[d]===undefined?null:m[d]}}),
-      showSymbol:false, smooth:true, connectNulls:!!s.dashed,
-      lineStyle:{{width:1.5, type:s.dashed?'dashed':'solid'}}}};
+      showSymbol:false, smooth:true,
+      lineStyle:{{width:1.5}}}};
   }});
   var hasTotal=!!(total && total.map);
   var hasIdx=!!(idxs && idxs.length);
   var nRight=(hasTotal?1:0)+(hasIdx?1:0);
-  // 板块合计线(右轴①, 归一化起点=1, 加粗黑色, 默认显示); 创业板季度拼接用虚线
+  // 板块合计线(右轴①, 归一化起点=1, 加粗黑色, 默认显示)
   if(hasTotal){{
     var tm=total.map;
     byDate.push({{name:total.name, type:'line', yAxisIndex:1, z:6,
       data:dates.map(function(d){{return tm[d]===undefined?null:{{value:tm[d][0],real:tm[d][1]}}}}),
       showSymbol:false, smooth:true, connectNulls:true,
-      lineStyle:{{width:3,color:TOTAL_COLOR,opacity:.92,type:total.dashed?'dashed':'solid'}},
+      lineStyle:{{width:3,color:TOTAL_COLOR,opacity:.92}},
       itemStyle:{{color:TOTAL_COLOR}}}});
   }}
   // 新上市/新并入 ETF 标记点: 落在合计线(右轴①)上, 橙色圆点; 同日多只合并为一点
@@ -1327,21 +1281,8 @@ function renderBlock(b, gran){{
   if(scope) scope.querySelectorAll('.g-unit').forEach(function(e){{e.textContent=UNIT[gran]}});
 
   // 总份额曲线
-  // 创业板(有季度CSV)在日/周/月: 把季度点并进序列, 用虚线且跨缺口相连;
-  // 最后一个季度点紧接第一个周期点, 天然连成一段虚线。切到季度则纯季度序列、全部实线。
   var ss=b.funds.map(function(f){{
-    var all=(DATA.series[f.code]||{{}})[gran]||[];
-    var dashed=false;
-    if(gran!=='quarter' && DATA.qcodes.indexOf(f.code)>=0){{
-      var q=(DATA.series[f.code]||{{}}).quarter||[];
-      if(q.length){{
-        var seen={{}}; all.forEach(function(p){{seen[p[0]]=1}});
-        var extra=q.filter(function(p){{return !seen[p[0]]}});
-        all=all.concat(extra).sort(function(a,b){{return a[0]<b[0]?-1:a[0]>b[0]?1:0}});
-        dashed=true;
-      }}
-    }}
-    return {{name:f.name,data:all,dashed:dashed}};
+    return {{name:f.name,data:(DATA.series[f.code]||{{}})[gran]||[]}};
   }}).filter(function(s){{return s.data.length}});
   var el=document.getElementById('total_'+b.key);
   if(el && ss.length){{
@@ -1352,12 +1293,11 @@ function renderBlock(b, gran){{
       var meta=DATA.index_meta[code]||{{}};
       return {{name:meta.name||code, data:seq}};
     }}).filter(function(ix){{return ix.data.length}});
-    // 板块合计线: 从共同齐全日归一到1, 走右轴; 创业板日/周/月用虚线(季度+日线拼接)
+    // 板块合计线: 从共同齐全日归一到1, 走右轴
     var tb=DATA.totals[b.key]||{{}};
     var td=tb[gran]||[];
     var total=td.length ? {{name:'板块合计（右轴①=1）',
-      map:td.reduce(function(o,p){{o[p[0]]=[p[1],p[2]];return o}},{{}}),
-      dashed:(!!tb._dashed && gran!=='quarter')}} : null;
+      map:td.reduce(function(o,p){{o[p[0]]=[p[1],p[2]];return o}},{{}})}} : null;
     var allNames=ss.map(function(s){{return s.name}})
       .concat(total?[total.name]:[])
       .concat(idxs.map(function(ix){{return ix.name+'（右轴②=1）'}}));

@@ -11,7 +11,6 @@
     python3 fetch_index.py hs300 --rebuild # 指定板块全量重建
 """
 import sys
-import csv
 import base64
 import json
 import random
@@ -184,25 +183,6 @@ def fetch_southern_sp(code, start_date, end_date, retries=3):
     raise RuntimeError(f"southern_sp {code} 失败: {last}")
 
 
-def fetch_proxy_515450(code, start_date, end_date, retries=3):
-    """标普中国A股大盘红利低波50指数(SPCLLHCP) 的代理基准：
-    国内公开日线接口不可得，用 515450 不复权收盘价（同为价格口径）代替。
-    日线来源为 fetch_market.py 落盘的 data/market/515450.csv。"""
-    p = BASE / "data" / "market" / "515450.csv"
-    if not p.exists():
-        raise RuntimeError("缺少 data/market/515450.csv，请先运行 fetch_market.py")
-    s = f"{start_date[:4]}-{start_date[4:6]}-{start_date[6:8]}"
-    e = f"{end_date[:4]}-{end_date[4:6]}-{end_date[6:8]}"
-    out = {}
-    for row in csv.DictReader(open(p, encoding="utf-8")):
-        d = row.get("date", "")
-        if s <= d <= e and row.get("close"):
-            out[d] = round(float(row["close"]), 4)
-    if not out:
-        raise RuntimeError("代理区间无有效收盘价")
-    return out
-
-
 def load_csv(path):
     if not path.exists():
         return {}
@@ -243,8 +223,6 @@ def main():
                 fn = fetch_cnindex
             elif src == "southern_sp":
                 fn = fetch_southern_sp
-            elif src.startswith("proxy"):
-                fn = fetch_proxy_515450
             else:
                 fn = fetch_csindex
             try:

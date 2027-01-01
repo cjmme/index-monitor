@@ -8,9 +8,6 @@
 设计原则：
   - 优先使用「本地节假日表」（不依赖网络），保证在 GitHub Actions 等
     海外/受限环境也能稳定判断，避免休市日误触发导致"失败通知"误报。
-  - 可选调用 akshare 的交易日历做校准（is_trading_day_strict），
-    需要网络，默认不启用。
-
 ⚠️ 节假日表请按「国务院当年节假日安排」核对更新。下面的 2026 年数据为
     编写时的估计，跨年或政策调整时请同步修改 HOLIDAY_RANGES。
 ==================================================================
@@ -65,26 +62,6 @@ def next_trading_day(dt=None):
     while not is_trading_day(d):
         d += datetime.timedelta(days=1)
     return d
-
-
-def is_trading_day_strict(dt=None):
-    """用 akshare 交易日历校准（需网络）。失败则回退本地判断。"""
-    dt = dt or datetime.date.today()
-    try:
-        import akshare as ak
-        df = ak.tool_trade_date_hist_sina()
-        # df 列含 'trade_date'，格式如 2026-10-09
-        dates = set(pd_to_date_str(x) for x in df["trade_date"].tolist())
-        return dt.isoformat() in dates
-    except Exception:
-        return is_trading_day(dt)
-
-
-def pd_to_date_str(x):
-    try:
-        return str(x)[:10]
-    except Exception:
-        return str(x)
 
 
 if __name__ == "__main__":
