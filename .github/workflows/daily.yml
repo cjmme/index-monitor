@@ -96,6 +96,7 @@ jobs:
           python3 etf-share/fetch.py
           python3 etf-share/fetch_market.py # 不复权日线行情(fqt=0) -> data/market/{code}.csv
           python3 etf-share/fetch_holders.py # 定期报告国家队前十大持有人 -> data/holders/{code}.csv
+          python3 etf-share/fetch_index_weight.py # 指数官方每日收盘前十大权重 -> data/index_weight/{code}.csv
           python3 etf-share/fetch_index.py
           python3 etf-share/build.py
 

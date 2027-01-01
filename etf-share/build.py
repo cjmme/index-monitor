@@ -27,6 +27,7 @@ CONF = json.loads((BASE / "config.json").read_text(encoding="utf-8"))
 DATA_DIR = BASE / "data" / "shares"
 QUARTER_DIR = BASE / "data" / "quarterly"
 INDEX_DIR = BASE / "data" / "index"
+INDEX_WEIGHT_DIR = BASE / "data" / "index_weight"
 
 
 def load_shares():
@@ -748,6 +749,44 @@ def render(blocks, series, last_date, index_series=None, index_meta=None, totals
                           "totals": totals or {}},
                          ensure_ascii=False, separators=(",", ":"))
 
+    # 指数前十大权重：中证/国证官方每日收盘权重；标普指数官方权重暂不可得，忽略
+    src_by_code = {sp["code"]: sp.get("source", "csindex")
+                   for g in CONF["groups"] for sp in g.get("indices", [])}
+
+    def render_top10(b):
+        sp = (b.get("index_list") or [{}])[0]
+        if not sp.get("code") or src_by_code.get(sp["code"]) == "southern_sp":
+            return ""
+        p = INDEX_WEIGHT_DIR / f"{sp['code']}.csv"
+        if not p.exists():
+            return ""
+        with p.open(newline="", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        if not rows:
+            return ""
+        as_of = max(r["date"] for r in rows)
+        top = sorted((r for r in rows if r["date"] == as_of),
+                     key=lambda r: float(r["weight_pct"] or 0), reverse=True)[:10]
+        if not top:
+            return ""
+        mx = max(float(r["weight_pct"] or 0) for r in top) or 1.0
+        idx_name = sp.get("name") or b["name"]
+        items = []
+        for i, r in enumerate(top, 1):
+            ratio = float(r["weight_pct"] or 0)
+            w = max(4, round(ratio / mx * 46))
+            ind = f' · {r["industry"]}' if r.get("industry") else ""
+            items.append(
+                f'<div class="t10i" title="{r["stock_code"]} · 指数权重 {ratio:.2f}%{ind}">'
+                f'<span class="t10n">{i}. {r["stock_name"]}</span>'
+                f'<span class="t10bar"><i style="width:{w}px;background:{b["color"]}"></i></span>'
+                f'<span class="t10v">{ratio:.2f}%</span></div>')
+        return (
+            f'<details class="t10" open style="--t10c:{b["color"]}">'
+            f'<summary>{idx_name} 指数前十大权重 <span class="t10meta">'
+            f'指数公司官方收盘权重 · 截至 {as_of}</span></summary>'
+            f'<div class="t10grid">{"".join(items)}</div></details>')
+
     # 生成板块 HTML + 图表容器
     parts = []
     for b in blocks:
@@ -868,6 +907,7 @@ def render(blocks, series, last_date, index_series=None, index_meta=None, totals
             f'{idx_toggle}{switcher}</div>'
             f'{status_html}'
             f'<div class="cards">{"".join(cards_html)}</div>'
+            f'{render_top10(b)}'
             f'<div class="panel"><div class="ptitle">总份额变化曲线（全部）'
             f'<span class="plegend">黑粗线=板块合计（右轴①，起点=1）· 彩虚线=指数（右轴②独立缩放，起点=1）· 细彩线=单只（左轴，亿份）</span></div>'
             f'<div class="chart big" id="total_{b["key"]}"></div></div>'
@@ -1032,6 +1072,20 @@ h1{{font-size:20px;text-align:center;color:#111;margin-bottom:4px}}
 .detail-pair{{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 14px 14px}}
 .detail{{border:1px solid #eee;border-radius:7px;padding:10px 12px}}
 @media(max-width:900px){{.cards{{grid-template-columns:repeat(2,1fr)}}.detail-pair{{grid-template-columns:1fr}}}}
+/* 指数前十大重仓（定期报告近似） */
+.t10{{margin:0 12px 12px;border:1px solid #e8eaed;border-radius:8px;background:#fafbfc;padding:6px 10px}}
+.t10 summary{{cursor:pointer;font-size:12px;font-weight:600;color:#333;list-style:none}}
+.t10 summary::-webkit-details-marker{{display:none}}
+.t10 summary:before{{content:'▾ ';color:var(--t10c,#888)}}
+.t10:not([open]) summary:before{{content:'▸ '}}
+.t10meta{{font-weight:400;color:#999;margin-left:6px;font-size:11px}}
+.t10grid{{display:grid;grid-template-columns:repeat(2,1fr);gap:2px 18px;margin-top:6px}}
+.t10i{{display:flex;align-items:center;gap:6px;font-size:11px;line-height:1.85;white-space:nowrap;overflow:hidden}}
+.t10n{{flex:0 0 118px;color:#444;overflow:hidden;text-overflow:ellipsis}}
+.t10bar{{flex:1;height:5px;background:#eceff3;border-radius:3px;overflow:hidden}}
+.t10bar i{{display:block;height:100%;border-radius:3px;opacity:.75}}
+.t10v{{flex:0 0 40px;text-align:right;color:#666;font-variant-numeric:tabular-nums}}
+@media(max-width:620px){{.t10grid{{grid-template-columns:1fr}}}}
 /* 顶部宽基概览卡片 */
 .overview{{background:#fff;border-radius:8px;margin-bottom:22px;padding:14px 16px;box-shadow:0 1px 4px #0001}}
 .ov-title{{font-size:14px;font-weight:bold;color:#222;margin-bottom:11px;padding-left:2px}}
@@ -1087,6 +1141,7 @@ h1{{font-size:20px;text-align:center;color:#111;margin-bottom:4px}}
 <h1>ETF 份额追踪</h1>
 <div class="sub">沪深交易所 · 基金规模（清算后数据）　|　数据更新：{last_date}</div>
 {adj_note_html}{sp_note_html}
+<div class="adjnote">权重口径：各板块「指数前十大权重」取中证/国证指数公司官方每日收盘权重（按自由流通市值加权、随行情每日更新），与 ETF 实际持仓存在现金替代、申赎在途等小幅偏离；标普中国A股大盘红利低波50 官方权重暂不可得，该板块未展示。</div>
 {overview_html}
 {body}
 <script>
